@@ -3,7 +3,7 @@ import { buildDefaultTeams, styleHand, CSV_HEADER } from './data.js';
 import { Stadium } from './scene.js';
 import { Game } from './game.js';
 import { UI } from './ui.js';
-import { Audio } from './audio.js';
+import { createAudio } from './audio.js';
 import * as R from './rules.js';
 import * as S from './series.js';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
@@ -58,7 +58,7 @@ class App {
     this.series = LS.get('cm_series', null);
     this.modes = LS.get('cm_modes', {}); this.stats = { ...emptyStats(), ...LS.get('cm_stats', {}) };
     this.mgr = LS.get('cm_manager', null); attach(this.teams, this.mgr);
-    this.audio = new Audio(); this.audio.setOn(this.settings.sound); this.audio.setCrowd(this.settings.crowdNoise);
+    this.audio = createAudio(); this.audio.setOn(this.settings.sound); this.audio.setCrowd(this.settings.crowdNoise);
     this.initRenderer();
     this.stadium = new Stadium(this.scene, this.settings.quality);
     this.ui = new UI(this);

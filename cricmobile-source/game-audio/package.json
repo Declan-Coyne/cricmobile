@@ -1,0 +1,8 @@
+{
+  "name": "game-audio",
+  "version": "1.0.0",
+  "description": "Plays CricMobile's sounds natively so they mix with music and ignore the silent switch",
+  "license": "ISC",
+  "private": true,
+  "capacitor": { "ios": { "src": "ios" } }
+}
