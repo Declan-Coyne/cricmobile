@@ -1,0 +1,17 @@
+{
+  "name": "cricket26",
+  "version": "1.0.0",
+  "description": "Offline 3D cricket for iPhone (portrait). T20 / ODI / Test / Practice nets, 12 national teams.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "esbuild": "^0.24.0",
+    "three": "^0.170.0"
+  }
+}
