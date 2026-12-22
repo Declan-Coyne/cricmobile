@@ -1,8 +1,8 @@
 // AI: bowler delivery selection, batter shot selection, aggression, quick-sim
 import { isSpin } from './data.js';
 import { curInn, requiredRate, oversLeftInMatch, teamTotals } from './rules.js';
-import * as R from './rules.js';
 import { clamp, rnd, gauss, naturalAngle } from './physics.js';
+import { matchMods, stamina, confidence } from './conditions.js';
 
 export function aggression(m, batter) {
   const inn = curInn(m);
@@ -36,6 +36,7 @@ export function aggression(m, batter) {
     if (bs && bs.b < 6) a -= 0.08;
     if (batter.batSkill < 45) a += 0.15;
   }
+  if (m.intent) a += m.intent[inn.bat] || 0; // manager's instructions
   return clamp(a, 0.05, 0.98);
 }
 
@@ -123,14 +124,18 @@ export function aiShot(m, batter, bowler, info, level = 'normal') {
   }
   let theta = naturalAngle(u, info.y) + gauss() * 0.3;
   if (action === 'defend') theta = clamp(u * 0.9, -0.6, 0.6);
+  // sweep the slow bowlers now and then
+  if (info.spin && action !== 'defend' && info.len > 1.5 && info.len < 5 && u > -0.4 && u < 0.4 && Math.random() < 0.24) { action = 'sweep'; theta = Math.random() < 0.85 ? -rnd(1.2, 1.9) : rnd(1.3, 1.9); }
   // quality
-  let mu = 0.64 + 0.34 * (batter.batSkill - 75) / 25 - 0.42 * (T - 0.5) - 0.1 * (bowler.bowlSkill - 80) / 20 + diff;
+  let mu = 0.72 + 0.34 * (batter.batSkill - 75) / 25 - 0.42 * (T - 0.5) - 0.1 * (bowler.bowlSkill - 80) / 20 + diff;
   if (action === 'loft') mu -= 0.06 + (goodBall ? 0.1 : 0);
   if (action === 'defend') mu += 0.18;
   const bs = curInn(m).bs[batter.id];
   if (bs && bs.b < 8) mu -= 0.05; // not set yet
   if (bs && bs.b > 40) mu += 0.04;
-  let q = clamp(mu + gauss() * 0.2, 0, 1);
+  let q = clamp(mu + gauss() * 0.19, 0, 1);
+  // sometimes simply beaten: good balls and lesser batters
+  if (Math.random() < 0.012 + 0.07 * T * T * (1.25 - batter.batSkill / 100) + (action === 'defend' ? 0 : 0.012)) q = 0.05;
   return { action, theta, q, late: Math.random() < 0.6 };
 }
 
@@ -145,6 +150,10 @@ export function simBall(m, batter, bowler, fielders, keeperId) {
   const B = { ...BASE[m.format] };
   const A = aggression(m, batter);
   const baseA = m.format === 'T20' ? 0.65 : m.format === 'ODI' ? 0.42 : 0.14;
+  const M = matchMods(m), spinB = isSpin(bowler.style), st = stamina(m, bowler.id, bowler.style);
+  const help = spinB ? M.turn - 1 : (M.seam * 0.6 + M.swing * 0.4 - 1);
+  B.W *= Math.exp(0.42 * help - 0.25 * (1 - st)); B[4] *= M.runs * (1 + 0.15 * (1 - st)); B[6] *= M.runs;
+  B.W *= 1.12 - 0.22 * confidence(m, batter.id);
   const d = (batter.batSkill - bowler.bowlSkill) / 28;
   const ag = (A - baseA) * 2.2;
   B.W *= Math.exp(-0.55 * d + 0.7 * ag);
@@ -185,30 +194,4 @@ export function simBall(m, batter, bowler, fielders, keeperId) {
   o.runs = +key;
   if (key === '4' || key === '6') o.boundary = +key;
   return o;
-}
-
-// Quick-sim until mode is reached: 'over' | 'innings' | 'match'. The user's batting side never auto-declares.
-export function simulateMatch(m, teams, mode = 'match') {
-  const P = id => R.findPlayer(teams, id);
-  const startOverBalls = curInn(m).balls;
-  let guard = 0;
-  while (!m.result && guard++ < 20000) {
-    const inn = curInn(m);
-    if (inn.done) {
-      if (mode !== 'match') break;
-      const nx = R.nextInnings(m);
-      if (nx === null) break;
-      if (typeof nx === 'object') { const enforce = Math.random() < 0.7; m.followOn = enforce; R.startInnings(m, enforce ? 1 - nx.leader : nx.leader); }
-      else R.startInnings(m, nx);
-      continue;
-    }
-    if (!inn.curBowler) {
-      if (mode === 'over' && inn.balls > startOverBalls) break;
-      R.setBowler(m, R.aiPickBowler(m, teams));
-    }
-    if (m.format === 'TEST' && R.aiShouldDeclare(m) && m.userTeam !== inn.bat) { R.declare(m); continue; }
-    R.applyBall(m, simBall(m, P(inn.striker), P(inn.curBowler), m.xi[inn.bowl], m.keeper[inn.bowl]));
-    if (mode === 'over' && !inn.curBowler) break;
-    if (mode === 'innings' && inn.done) break;
-  }
 }

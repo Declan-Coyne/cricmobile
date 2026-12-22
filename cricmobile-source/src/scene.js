@@ -1,5 +1,6 @@
 // Stadium construction
 import * as THREE from 'three';
+import { PITCHES } from './conditions.js';
 import { PITCH, CREASE, BOUNDARY_R, FIELD_CZ, STUMP_HALF, STUMP_H } from './physics.js';
 
 function canvasTex(w, h, draw, repeat) {
@@ -29,12 +30,12 @@ export class Stadium {
 
   buildSky() {
     const geo = new THREE.SphereGeometry(500, 32, 16);
-    this.skyU = { top: { value: new THREE.Color('#2f6fd0') }, hor: { value: new THREE.Color('#cfe5ff') }, sun: { value: new THREE.Vector3(0.4, 0.6, -0.7).normalize() }, night: { value: 0 }, time: { value: 0 } };
+    this.skyU = { top: { value: new THREE.Color('#2f6fd0') }, hor: { value: new THREE.Color('#cfe5ff') }, sun: { value: new THREE.Vector3(0.4, 0.6, -0.7).normalize() }, night: { value: 0 }, time: { value: 0 }, over: { value: 0 }, glow: { value: new THREE.Color('#ffe6b0') } };
     const m = new THREE.ShaderMaterial({
       uniforms: this.skyU, side: THREE.BackSide, depthWrite: false,
       vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
       fragmentShader: `
-        varying vec3 vP; uniform vec3 top; uniform vec3 hor; uniform vec3 sun; uniform float night; uniform float time;
+        varying vec3 vP; uniform vec3 top; uniform vec3 hor; uniform vec3 sun; uniform float night; uniform float time; uniform float over; uniform vec3 glow;
         float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
         float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
         float fbm(vec2 p){ float v=0.0, a=0.5; for(int i=0;i<5;i++){ v+=a*n(p); p*=2.03; a*=0.5;} return v; }
@@ -42,10 +43,11 @@ export class Stadium {
           float y = max(vP.y, 0.0);
           vec3 col = mix(hor, top, pow(y, 0.55));
           float sd = max(dot(vP, sun), 0.0);
-          col += (1.0-night) * (vec3(1.0,0.9,0.7)*pow(sd, 64.0)*0.8 + vec3(1.0,0.8,0.6)*pow(sd,6.0)*0.15);
+          col += (1.0-night) * (1.0-over*0.9) * (glow*pow(sd, 64.0)*0.9 + glow*pow(sd,5.0)*0.22);
           vec2 cp = vP.xz / (vP.y + 0.15) * 2.0 + vec2(time*0.01, 0.0);
-          float c = smoothstep(0.5, 0.85, fbm(cp*1.3));
-          vec3 cc = mix(vec3(1.0), vec3(0.25,0.3,0.4), night);
+          float c = smoothstep(0.5 - over*0.35, 0.85 - over*0.2, fbm(cp*1.3));
+          col = mix(col, vec3(0.62,0.67,0.73)*(1.0-night*0.8), over*0.6);
+          vec3 cc = mix(mix(vec3(1.0), glow, 0.45), vec3(0.25,0.3,0.4), night); cc = mix(cc, vec3(0.74,0.77,0.81)*(1.0-night*0.7), over);
           col = mix(col, cc, c * 0.75 * smoothstep(0.02, 0.25, y) * (1.0 - night*0.7));
           if (night > 0.5) { float st = step(0.996, h(floor(vP.xz*300.0/(vP.y+0.3)))); col += st*0.6*smoothstep(0.2,0.6,y); }
           gl_FragColor = vec4(col, 1.0);
@@ -116,22 +118,39 @@ export class Stadium {
   buildPitch() {
     const W = 3.05, L = 24, S = 2048;
     const ppm = S / L;
-    const tex = canvasTex(256, S, (g, w, h) => {
+    const tex = this.pitchTex = canvasTex(256, S, () => { }); this.pitchW = W; this.pitchL = L; this.paintPitch('balanced', 0);
+    tex.anisotropy = 16;
+    const m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 });
+    const pitch = new THREE.Mesh(new THREE.PlaneGeometry(W, L), m);
+    pitch.rotation.x = -Math.PI / 2; pitch.position.set(0, 0.008, -PITCH / 2); pitch.receiveShadow = true;
+    this.group.add(pitch); this.pitch = pitch;
+    // canvas y=0 is at -z after rotation? PlaneGeometry v=1 at +y => after -90deg X rotation +y -> -z. canvas top (y=0) maps to v=1 => -z side.
+  }
+
+  paintPitch(type, wear) {
+    const key = type + Math.round(wear * 4); if (this._pk === key) return; this._pk = key;
+    const P = PITCHES[type] || PITCHES.balanced, W = this.pitchW, L = this.pitchL, c = this.pitchTex.image, g = c.getContext('2d'), w = c.width, h = c.height, ppm = h / L;
       const sx = w / W;
-      g.fillStyle = '#cdb98a'; g.fillRect(0, 0, w, h);
+      g.globalAlpha = 1; g.fillStyle = P.col; g.fillRect(0, 0, w, h);
       noise(g, w, h, 30000, 0.35, ['#b8a26f', '#dccb9e', '#a8925f', '#e6d6ad', '#9c8a5a']);
       // grass tinge on edges
       const gr = g.createLinearGradient(0, 0, w, 0);
-      gr.addColorStop(0, 'rgba(90,140,60,0.45)'); gr.addColorStop(0.15, 'rgba(90,140,60,0.0)'); gr.addColorStop(0.85, 'rgba(90,140,60,0.0)'); gr.addColorStop(1, 'rgba(90,140,60,0.45)');
+      gr.addColorStop(0, 'rgba(90,140,60,0.5)'); gr.addColorStop(0.15, 'rgba(90,140,60,0.0)'); gr.addColorStop(0.85, 'rgba(90,140,60,0.0)'); gr.addColorStop(1, 'rgba(90,140,60,0.5)');
       g.fillStyle = gr; g.fillRect(0, 0, w, h);
       // worn areas at both ends
       for (const zc of [2, L - 2]) {
         const y = zc * ppm;
         const rg = g.createRadialGradient(w / 2, y, 5, w / 2, y, 2.2 * ppm);
-        rg.addColorStop(0, 'rgba(140,110,70,0.55)'); rg.addColorStop(1, 'rgba(140,110,70,0)');
+        rg.addColorStop(0, `rgba(140,110,70,${0.4 + wear * 0.35})`); rg.addColorStop(1, 'rgba(140,110,70,0)');
         g.fillStyle = rg; g.fillRect(0, y - 2.5 * ppm, w, 5 * ppm);
         for (let i = 0; i < 40; i++) { g.fillStyle = 'rgba(110,85,50,0.25)'; g.beginPath(); g.ellipse(w / 2 + (Math.random() - 0.5) * w * 0.6, y + (Math.random() - 0.5) * 3 * ppm, 6, 12, 0, 0, 7); g.fill(); }
       }
+      // grass cover
+      if (P.grass > 0.1) noise(g, w, h, 26000 * P.grass, 0.5, ['#6f9a45', '#83ab55', '#5d8a3a', '#97b86a']);
+      // cracks open up with the pitch type and the days
+      const cr = Math.min(1, P.cracks + wear * 0.7);
+      g.strokeStyle = 'rgba(70,48,24,0.55)';
+      for (let i = 0; i < cr * 46; i++) { let x = Math.random() * w, y = Math.random() * h; g.lineWidth = 0.8 + Math.random() * 1.8 * cr; g.beginPath(); g.moveTo(x, y); for (let k = 0; k < 6; k++) { x += (Math.random() - 0.5) * 26; y += (Math.random() - 0.35) * 46; g.lineTo(x, y); } g.stroke(); }
       // creases
       g.fillStyle = '#ffffff';
       const lw = 0.05 * ppm;
@@ -145,20 +164,14 @@ export class Stadium {
         for (const xr of [-1.32, 1.32]) g.fillRect(w / 2 + xr * sx - lw / 2, ry0 * ppm, lw, (ry1 - ry0) * ppm);
         for (const xr of [-0.89, 0.89]) g.fillRect(w / 2 + xr * sx - lw / 4, (pop - 0.3) * ppm, lw / 2, 0.6 * ppm);
       });
-    });
-    tex.anisotropy = 16;
-    const m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 });
-    const pitch = new THREE.Mesh(new THREE.PlaneGeometry(W, L), m);
-    pitch.rotation.x = -Math.PI / 2; pitch.position.set(0, 0.008, -PITCH / 2); pitch.receiveShadow = true;
-    this.group.add(pitch); this.pitch = pitch;
-    // canvas y=0 is at -z after rotation? PlaneGeometry v=1 at +y => after -90deg X rotation +y -> -z. canvas top (y=0) maps to v=1 => -z side.
+    this.pitchTex.needsUpdate = true;
   }
 
   buildStumps() {
     this.stumpSets = [];
     const sm = new THREE.MeshStandardMaterial({ color: '#f3efe6', roughness: 0.5 });
     const bm = new THREE.MeshStandardMaterial({ color: '#f3efe6', roughness: 0.5 });
-    this.stumpMat = sm;
+    this.stumpMat = sm; this.bailMat = bm;
     for (const z of [0, -PITCH]) {
       const g = new THREE.Group(); g.position.set(0, 0, z);
       const stumps = [], bails = [];
@@ -177,10 +190,13 @@ export class Stadium {
     }
   }
   breakStumps(end, impactX, speed) {
+    if (this.onBreak) this.onBreak(end, impactX, speed);
+    if (this.led) { this.bailMat.emissive.set('#ff2a1a'); this.bailMat.emissiveIntensity = 2.5; this.stumpMat.emissive.set('#ff3a20'); this.stumpMat.emissiveIntensity = 0.9; }
     const set = this.stumpSets[end];
     set.anim = { t: 0, vel: set.stumps.map((s, i) => new THREE.Vector3((s.position.x - impactX) * 3 + (Math.random() - 0.5), 0, speed * 0.08 * (1 - Math.abs(s.position.x - impactX) * 4))), bv: set.bails.map(() => new THREE.Vector3((Math.random() - 0.5) * 3, 3 + Math.random() * 2, speed * 0.15)) };
   }
   resetStumps() {
+    this.bailMat.emissiveIntensity = 0; this.stumpMat.emissiveIntensity = 0;
     for (const set of this.stumpSets) {
       set.anim = null;
       set.stumps.forEach(s => { s.position.copy(s.userData.base); s.rotation.set(0, 0, 0); });
@@ -411,22 +427,26 @@ export class Stadium {
     this.boardTex.needsUpdate = true;
   }
 
-  setMode(time, ball) {
-    const night = time === 'night';
-    this.night = night;
-    this.skyU.night.value = night ? 1 : 0;
-    this.skyU.top.value.set(night ? '#040814' : '#2f6fd0');
-    this.skyU.hor.value.set(night ? '#18263f' : '#cfe5ff');
-    this.hemi.intensity = night ? 0.4 : 0.9;
+  setMode(time, ball, weather) {
+    const night = time === 'night', dusk = time === 'dusk', over = weather === 'overcast' ? 1 : weather === 'humid' ? 0.35 : 0;
+    this.night = night; this.led = ball !== 'red';
+    const U = this.skyU;
+    U.night.value = night ? 1 : 0; U.over.value = over;
+    U.top.value.set(night ? '#040814' : dusk ? '#3a4f8f' : '#2f6fd0');
+    U.hor.value.set(night ? '#18263f' : dusk ? '#ffb27a' : '#cfe5ff');
+    U.glow.value.set(dusk ? '#ff9a4d' : '#ffe6b0');
+    U.sun.value.set(...(dusk ? [0.75, 0.16, 0.6] : [0.4, 0.6, -0.7])).normalize();
+    this.fogCol = night ? '#0b1428' : over > 0.5 ? '#b9c4cf' : dusk ? '#e9b796' : '#c9dcf0';
+    this.hemi.intensity = night ? 0.4 : dusk ? 0.75 : 0.9 + over * 0.45;
     this.hemi.groundColor.set(night ? '#1a2a14' : '#3d5a2a');
-    this.hemi.color.set(night ? '#c8d6ff' : '#dcecff');
-    this.sun.intensity = night ? 2.0 : 2.6;
-    this.sun.color.set(night ? '#f4f6ff' : '#fff3e0');
-    this.sun.position.set(night ? 20 : 45, night ? 110 : 90, night ? -10 : -35);
-    this.fill.intensity = night ? 0.9 : 0;
-    this.floodMat.emissiveIntensity = night ? 3 : 0.3;
-    this.floods.forEach(f => f.glow.material.opacity = night ? 0.9 : 0);
-    this.roofLights.material.color.set(night ? '#fffbe8' : '#c9cfd6');
+    this.hemi.color.set(night ? '#c8d6ff' : dusk ? '#ffd9c4' : over > 0.5 ? '#dfe6ee' : '#dcecff');
+    this.sun.intensity = night ? 2.0 : dusk ? 2.3 : 2.6 * (1 - over * 0.62);
+    this.sun.color.set(night ? '#f4f6ff' : dusk ? '#ffc48a' : over > 0.5 ? '#eef2f7' : '#fff3e0');
+    this.sun.position.set(...(night ? [20, 110, -10] : dusk ? [82, 58, 46] : [45, 90, -35]));
+    this.fill.intensity = night ? 0.9 : dusk ? 0.45 : 0;
+    this.floodMat.emissiveIntensity = night ? 3 : dusk ? 2 : 0.3;
+    this.floods.forEach(f => f.glow.material.opacity = night ? 0.9 : dusk ? 0.45 : 0);
+    this.roofLights.material.color.set(night || dusk ? '#fffbe8' : '#c9cfd6');
     this.sightMat.color.set(ball === 'red' ? '#f2f2f2' : '#0e0e0e');
     this.ropeMat.color.set(ball === 'red' ? '#f6f6f6' : '#ffcc00');
   }

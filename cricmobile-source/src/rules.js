@@ -23,9 +23,11 @@ export function newMatch(cfg, teams) {
     styles: {},
     keeper: [cfg.keeperA, cfg.keeperB],
     captain: [cfg.xiA[0], cfg.xiB[0]],
-    userTeam: cfg.userTeam,
+    userTeam: cfg.userTeam, difficulty: cfg.difficulty || null,
     innings: [], cur: -1, result: null, totalBalls: 0,
     toss: null, followOn: false,
+    pitch: cfg.pitch || 'balanced', weather: cfg.weather || 'clear', time: cfg.time || 'day',
+    maxWkts: cfg.maxWkts || 10, focus: cfg.focus || null, ctx: cfg.ctx || null,
   };
   for (const t of [0, 1]) for (const pid of m.xi[t]) {
     const p = findPlayer(teams, pid);
@@ -51,6 +53,7 @@ export function startInnings(m, batTeam) {
     bw: {}, bowlerOrder: [], curBowler: null, lastOverBowler: null,
     overBalls: [], overRuns: 0, fow: [], partnership: { runs: 0, balls: 0 },
     target: null, declared: false, done: false, freeHit: false, overs: [],
+    reviews: m.format === 'TEST' ? [3, 3] : [2, 2], log: [], com: [], fl: {},
   };
   for (const pid of order) inn.bs[pid] = { r: 0, b: 0, f4: 0, s6: 0, out: null, how: '' };
   m.innings.push(inn);
@@ -62,6 +65,14 @@ export function startInnings(m, batTeam) {
     inn.target = tot[bowlTeam] - tot[batTeam] + 1;
   }
   return inn;
+}
+
+// Older saves lack some fields
+export function migrate(m) {
+  if (!m) return m;
+  m.pitch = m.pitch || 'balanced'; m.weather = m.weather || 'clear'; m.time = m.time || 'day'; m.maxWkts = m.maxWkts || 10;
+  for (const i of m.innings) { i.reviews = i.reviews || [2, 2]; i.log = i.log || []; i.com = i.com || []; i.fl = i.fl || {}; if (i.extras.wd) { i.extras.w += i.extras.wd; delete i.extras.wd; } if (!(i.extras.w >= 0)) i.extras.w = 0; }
+  return m;
 }
 
 export function curInn(m) { return m.innings[m.cur]; }
@@ -110,10 +121,11 @@ export function applyBall(m, o) {
   const legal = !isWide && !isNb;
   let total = (o.runs || 0) + (o.extra ? o.extra.runs : 0);
   const wasFreeHit = inn.freeHit;
+  const strikerId = inn.striker, bowlerId = inn.curBowler;
 
   // extras
   if (o.extra) {
-    inn.extras[o.extra.type] += o.extra.runs;
+    inn.extras[isWide ? 'w' : o.extra.type] += o.extra.runs;
     if (isWide) bw.wd += 1;
     if (isNb) bw.nb += 1;
   }
@@ -150,13 +162,14 @@ export function applyBall(m, o) {
     ob.how = howOut(m, w, inn.curBowler);
     if (w.type !== 'runout') bw.wkts += 1;
     inn.wkts += 1;
+    if (w.fielder) { const fl = inn.fl[w.fielder] = inn.fl[w.fielder] || { c: 0, st: 0, ro: 0 }; fl[w.type === 'caught' ? 'c' : w.type === 'stumped' ? 'st' : 'ro']++; }
     inn.fow.push({ pid: outPid, score: inn.runs, wkt: inn.wkts, over: oversStr(inn.balls) });
     inn.partnership = { runs: 0, balls: 0 };
     lab = 'W';
     // odd runs completed before run-out swap ends
     if (o.runs % 2 === 1) swapStrike(inn);
     const outIsStriker = (w.who === 'nonstriker') ? (o.runs % 2 === 1) : (o.runs % 2 === 0) ;
-    if (inn.wkts >= 10 || inn.nextIn >= inn.order.length) {
+    if (inn.wkts >= m.maxWkts || inn.nextIn >= inn.order.length) {
       inn.done = true;
       if (outIsStriker) inn.striker = null; else inn.nonStriker = null;
     } else {
@@ -172,6 +185,8 @@ export function applyBall(m, o) {
     if (ran % 2 === 1) swapStrike(inn);
   }
   inn.overBalls.push(lab);
+  // shot map data for charts: [batter, bowler, runs, out, angle, distance, length, line]
+  if (o.meta) inn.log.push([inn.order.indexOf(strikerId), inn.bowlerOrder.indexOf(bowlerId), o.runs || 0, lab === 'W' ? 1 : 0, o.meta.th, o.meta.d, o.meta.len, o.meta.u]);
   ev.label = lab;
 
   // over end
@@ -187,7 +202,7 @@ export function applyBall(m, o) {
   // innings end checks
   if (inn.target && inn.runs >= inn.target) inn.done = true;
   if (m.overs && inn.balls >= m.overs * 6) inn.done = true;
-  if (inn.wkts >= 10) inn.done = true;
+  if (inn.wkts >= m.maxWkts) inn.done = true;
   if (m.format === 'TEST' && m.totalBalls >= TEST_DAYS * TEST_OVERS_PER_DAY * 6) inn.done = true;
 
   if (inn.done) {
@@ -233,7 +248,7 @@ export function checkResult(m) {
   if (m.format !== 'TEST') {
     if (m.cur === 0) return null;
     const a = m.innings[0], b = m.innings[1];
-    if (b.runs >= b.target) return { winner: b.bat, by: 'wkts', margin: 10 - b.wkts, ballsLeft: m.overs * 6 - b.balls };
+    if (b.runs >= b.target) return { winner: b.bat, by: 'wkts', margin: m.maxWkts - b.wkts, ballsLeft: m.overs * 6 - b.balls };
     if (b.runs === b.target - 1) return { winner: -1, by: 'tie' };
     return { winner: a.bat, by: 'runs', margin: a.runs - b.runs };
   }
@@ -262,7 +277,7 @@ export function resultText(m, teams) {
   if (r.by === 'tie') return 'Match tied';
   if (r.by === 'draw') return 'Match drawn';
   const n = teamName(m, r.winner, teams);
-  if (r.by === 'wkts') return `${n} won by ${r.margin} wicket${r.margin === 1 ? '' : 's'}` + (r.ballsLeft ? ` (${r.ballsLeft} balls left)` : '');
+  if (r.by === 'wkts') return `${n} won by ${r.margin} wicket${r.margin === 1 ? '' : 's'}` + (r.ballsLeft ? ` (${r.ballsLeft} ball${r.ballsLeft === 1 ? "" : "s"} left)` : '');
   if (r.by === 'runs') return `${n} won by ${r.margin} run${r.margin === 1 ? '' : 's'}`;
   if (r.by === 'inns') return `${n} won by an innings and ${r.margin} run${r.margin === 1 ? '' : 's'}`;
   return '';
@@ -331,6 +346,7 @@ export function aiPickBowler(m, teams) {
       if (phase !== 'death' && !spin && remain <= 1 && p.bowlSkill > 82) s -= 15;
     }
     s += Math.random() * 6;
+    if (m.focus === p.id) s += m.format === 'TEST' ? 8 : 14; // the featured player gets a proper bowl
     if (s > bestScore) { bestScore = s; best = p; }
   }
   return best.id;

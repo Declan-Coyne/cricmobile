@@ -2,7 +2,12 @@
 import * as R from './rules.js';
 import { ROLE_NAMES, STYLE_NAMES, isSpin, styleHand, CSV_HEADER, defaultXI, defaultKeeper } from './data.js';
 import * as S from './series.js';
-import { PACE_TYPES, SPIN_TYPES, spinVariationName, FIELD_PRESETS } from './physics.js';
+import { installHub } from './hub.js';
+import * as C from './conditions.js';
+import * as M from './modes.js';
+import { recordMatch } from './stats.js';
+import { installManager } from './mgrui.js';
+import { PACE_TYPES, SPIN_TYPES, spinVariationName } from './physics.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const h = (tag, attrs = {}, ...kids) => {
@@ -23,7 +28,6 @@ const flagFor = id => {
   if (c.length > 2) return '\u{1F3F4}' + [...c].map(ch => String.fromCodePoint(0xE0000 + ch.charCodeAt(0))).join('') + '\u{E007F}'; // England / Scotland subdivision flags
   return String.fromCodePoint(...[...c].map(ch => 0x1F1E6 + ch.charCodeAt(0) - 65));
 };
-const roleIcon = r => ({ BAT: '🏏', BAR: '🏏⚾', BWAR: '⚾🏏', BOWL: '⚾', WK: '🧤' }[r] || '');
 
 export class UI {
   constructor(app) {
@@ -45,7 +49,8 @@ export class UI {
   }
   modal(title, body, buttons = [], opts = {}) {
     const wrap = h('div', { class: 'modal-wrap' + (opts.top ? ' top' : '') });
-    const close = () => wrap.remove();
+    if (opts.hold) this.game.paused = true;
+    const close = () => { wrap.remove(); if (opts.hold) this.game.paused = false; };
     const m = h('div', { class: 'modal ' + (opts.cls || '') }, title ? h('h2', {}, title) : null, body,
       buttons.length ? h('div', { class: 'btn-row' }, buttons.map(b => h('button', { class: 'btn ' + (b.cls || ''), onclick: () => { if (!b.keep) close(); b.fn && b.fn(); } }, b.label))) : null);
     wrap.append(m); $('#modals').append(wrap);
@@ -66,38 +71,49 @@ export class UI {
   mainMenu() {
     this.app.game.stop();
     this.showHUD(false);
-    const hasSave = !!this.app.loadMatch();
+    const sv = this.app.loadMatch(), md = this.app.modes, sr = this.app.series, ca = md.career && M.careerPlayer(md.career, this.teams);
+    const inn = sv && sv.innings[sv.cur];
+    const tile = (cls, title, sub, fn) => h('button', { class: 'tile ' + cls, onclick: fn }, h('b', {}, title), h('small', {}, sub));
     this.screen(h('div', { class: 'menu' },
       h('div', { class: 'logo' }, h('div', { class: 'logo-a' }, 'CRIC'), h('div', { class: 'logo-b' }, 'MOBILE')),
-      h('div', { class: 'menu-btns' },
-        hasSave ? h('button', { class: 'btn big gold', onclick: () => this.app.resumeMatch() }, '▶  Continue Match') : null,
-        h('button', { class: 'btn big', onclick: () => this.setupFormat() }, '🏟  Play Match'),
-        h('button', { class: 'btn big', onclick: () => this.app.series ? this.seriesHub() : this.seriesSetup() }, this.app.series ? '🏆  Continue Series' : '🏆  Series & Tournaments'),
-        h('button', { class: 'btn big', onclick: () => this.practiceSetup() }, '🎯  Practice Nets'),
-        h('button', { class: 'btn big', onclick: () => this.teamsScreen() }, '👥  Teams & Players'),
-        h('button', { class: 'btn big', onclick: () => this.settingsScreen() }, '⚙️  Settings'),
-        h('button', { class: 'btn big ghost', onclick: () => this.howToPlay() }, '❔  How to Play'),
-      ),
-      h('div', { class: 'foot' }, 'Offline · Personal use'),
+      h('div', { class: 'tiles' },
+        sv ? tile('wide gold', 'Continue match', `${this.teams[sv.teamIds[inn.bat]].name} ${R.score(inn.runs, inn.wkts)} (${R.oversStr(inn.balls)}) v ${this.teams[sv.teamIds[inn.bowl]].name}`, () => this.app.resumeMatch()) : null,
+        tile('wide play', 'Quick match', 'T20, ODI or Test with any national or league team', () => this.setupFormat()),
+        tile('wide mgr', 'Manager career', this.app.mgr ? this.mgrLine() : 'Run a club: sign players, build a team, win the league', () => this.mgrHome()),
+        tile('wide cup', 'Series and tournaments', sr ? `${sr.name}${sr.done ? ', finished' : ''}` : 'World Cups, bilateral series, IPL, Big Bash and more', () => sr ? this.seriesHub() : this.seriesSetup()),
+        tile('', 'My career', ca ? `${ca.name}, ${M.careerOvr(ca)}` : 'Create your own player', () => this.careerHub()),
+        tile('', 'Challenges', `${Object.values(md.stars || {}).reduce((x, y) => x + y, 0)} of ${M.SCENARIOS.length * 3} stars`, () => this.challenges()),
+        tile('', 'Practice nets', 'Bat or bowl, no pressure', () => this.practiceSetup()),
+        tile('', 'Records', `${this.app.stats.matches} matches played`, () => this.recordsScreen()),
+        tile('slim', 'Teams', 'and players', () => this.teamsScreen()), tile('slim', 'Settings', 'and backup', () => this.settingsScreen()), tile('slim wide', 'How to play', 'Batting, bowling, running, reviews', () => this.howToPlay())),
     ), 'menu-screen');
   }
 
   howToPlay() {
     this.modal('How to play', h('div', { class: 'help' },
-      h('h3', {}, '🏏 Batting'),
-      h('p', {}, 'Pick a shot type at the bottom: DEFEND, DRIVE (along the ground) or LOFT (in the air).'),
-      h('p', {}, 'SWIPE anywhere to play the shot as the ball arrives. The swipe direction is where the ball goes on screen: swipe DOWN to hit straight back past the bowler (towards you), LEFT / RIGHT for the sides, UP-left / UP-right to glance or cut behind square.'),
-      h('p', {}, 'Timing is everything: swipe just as the ball reaches the batter. Choosing a shot that suits the line & length matters (cut/pull short balls, drive full balls, play straight to straight balls). Don\'t swipe to leave the ball, but beware of straight balls: you can be bowled or LBW.'),
-      h('h3', {}, '⚾ Bowling'),
-      h('p', {}, 'Choose a delivery, then DRAG on the pitch to move the yellow target (coloured bands show yorker, full, good and short lengths). Press BOWL, then TAP when the needle is in the green zone. Missing the green costs accuracy and pace; the far-right red is a NO BALL.'),
-      h('h3', {}, '⏩ Other'),
-      h('p', {}, 'Tap the screen during play to fast forward. Use the pause button (top right) for scorecards, field settings, declaring (Tests) or simulating overs. Matches are saved after every ball.'),
+      h('h3', {}, 'Batting'),
+      h('p', {}, 'Pick a shot type: DEFEND, GROUND, SWEEP or LOFT. Swipe as the ball arrives, in the direction you want to hit it on screen. Down (towards you) is straight back past the bowler, left and right are the two sides, up goes behind the wicket.'),
+      h('p', {}, 'Timing comes first, but the shot has to suit the ball. Cut and pull short balls, drive full ones, play straight to straight ones. Sweep slow, full spin. Sweep almost straight up for a ramp. Do not swipe at all to leave the ball.'),
+      h('p', {}, 'New batters are nervous and have a smaller timing window. The bar under the name shows confidence growing.'),
+      h('h3', {}, 'Running'),
+      h('p', {}, 'After you hit it, tap RUN for each run and tap it again mid-run to call another. BACK sends the batters back if they are not too far down. You can be run out. Settings has automatic running if you prefer.'),
+      h('h3', {}, 'Bowling'),
+      h('p', {}, 'Choose a delivery, drag on the pitch to aim, press BOWL, then tap when the needle is in the green. The far-right red is a no-ball. Tired bowlers lose pace and accuracy, so watch the bar next to their name.'),
+      h('p', {}, 'Tap Field for presets or to place your own. In limited overs only 2 fielders may be outside the ring in the powerplay, then 4 (ODI) or 5.'),
+      h('h3', {}, 'Catching and reviews'),
+      h('p', {}, 'When the ball is in the air to one of your fielders, tap as the white ring closes on the gold one. If an LBW goes against you, tap REVIEW before the next ball. Umpires do get some wrong.'),
+      h('h3', {}, 'Conditions'),
+      h('p', {}, 'Green pitches seam, dust bowls spin, cracked ones misbehave. Overcast skies help swing. Test pitches wear every day.'),
+      h('h3', {}, 'Manager career'),
+      h('p', {}, 'Run one of 16 clubs. Sign players in the transfer windows, at the auction or on free transfers, keep wages under the limit, train and develop youngsters, and meet the board\'s targets. Play each match yourself, coach it from the dugout, or take the instant result.'),
+      h('h3', {}, 'Other'),
+      h('p', {}, 'Tap during play to speed it up or skip a replay. Pause (top right) has the scorecard, match centre, declarations and simulating overs. Matches save after every ball.'),
     ), [{ label: 'Got it', cls: 'gold' }], { cls: 'wide' });
   }
 
   // ================= match setup =================
   setupFormat() {
-    const st = this.setup = { format: 'T20', overs: 20, time: 'day' };
+    const st = this.setup = { format: 'T20', overs: 20, time: 'day', pitch: 'balanced', weather: 'clear', back: null, ctx: null, focus: null, locked: false };
     const oversOpts = { T20: [2, 5, 10, 20], ODI: [10, 20, 30, 50], TEST: [] };
     const render = () => {
       const fmtBtn = (f, label, sub) => h('button', { class: 'card-btn ' + (st.format === f ? 'sel' : ''), onclick: () => { st.format = f; st.overs = f === 'TEST' ? null : oversOpts[f][oversOpts[f].length - 1]; render(); } }, h('b', {}, label), h('small', {}, sub));
@@ -108,8 +124,9 @@ export class UI {
         st.format !== 'TEST' ? h('div', { class: 'section' }, h('h3', {}, 'Overs per innings'),
           h('div', { class: 'chips' }, oversOpts[st.format].map(o => h('button', { class: 'chip ' + (st.overs === o ? 'sel' : ''), onclick: () => { st.overs = o; render(); } }, String(o))))) : h('div', { class: 'section note' }, 'Two innings each · 90 overs per day · 5 days · follow-on at 200 · declarations available from the pause menu'),
         this.diffRows(render),
-        h('div', { class: 'section' }, h('h3', {}, 'Conditions'),
-          h('div', { class: 'chips' }, [['day', '☀️ Day'], ['night', '🌙 Day/Night']].map(([k, l]) => h('button', { class: 'chip ' + (st.time === k ? 'sel' : ''), onclick: () => { st.time = k; render(); } }, l)))),
+        st.format !== 'TEST' ? this.sect('Time', this.chipRow(Object.entries(C.TIMES), st.time, v => { st.time = v; render(); })) : null,
+        this.sect('Pitch', this.chipRow(Object.entries(C.PITCHES).map(([k, v]) => [k, v.name]), st.pitch, v => { st.pitch = v; render(); }), h('p', { class: 'note' }, C.PITCHES[st.pitch].desc)),
+        this.sect('Sky', this.chipRow(Object.entries(C.WEATHER).map(([k, v]) => [k, v.name]), st.weather, v => { st.weather = v; render(); }), h('p', { class: 'note' }, C.WEATHER[st.weather].desc)),
         h('div', { class: 'bottom-bar' }, h('button', { class: 'btn gold wide', onclick: () => this.pickTeams() }, 'Next: Teams →')),
       ));
     };
@@ -130,7 +147,9 @@ export class UI {
   }
   pickTeams() {
     const st = this.setup;
-    st.cat = st.cat || 'International'; st.user = st.user || 'AUS'; st.opp = st.opp || 'IND';
+    st.cat = st.cat || 'International'; st.user = st.user || (this.teams[this.app.settings.fav] || {}).id || 'AUS'; st.opp = st.opp || (st.user === 'IND' ? 'AUS' : 'IND');
+    if (!this.catIds(st.cat).includes(st.user)) st.cat = this.teams[st.user].cat || 'Custom';
+    if (st.opp === st.user || (this.teams[st.opp] || {}).cat !== this.teams[st.user].cat) st.opp = this.catIds(st.cat).find(id => id !== st.user);
     const render = () => {
       const ids = this.catIds(st.cat);
       const grid = (key) => h('div', { class: 'team-grid' }, ids.map(id => {
@@ -177,21 +196,21 @@ export class UI {
         if (!st.xi.includes(st.keeper)) st.keeper = this.defaultKeeper(t, st.xi, st.format);
         selected = null; render();
       } },
-        h('span', { class: 'p-num' }, inXI ? String(i + 1) : '–'),
-        h('div', { class: 'p-main' }, h('b', {}, p.name + (st.keeper === p.id ? ' †' : '') + (inXI && i === 0 ? '' : '')), h('small', {}, `${ROLE_NAMES[p.role]} · ${p.bat}HB · ${p.style === '-' ? '—' : p.style}`)),
+        h('span', { class: 'p-num' }, inXI ? String(i + 1) : '-'),
+        h('div', { class: 'p-main' }, h('b', {}, p.name + (st.keeper === p.id ? ' †' : '') + (inXI && i === 0 ? '' : '')), h('small', {}, `${ROLE_NAMES[p.role]} · ${p.bat}HB · ${p.style === '-' ? 'does not bowl' : p.style}`)),
         h('span', { class: 'mini' }, 'BAT ' + p.batSkill), h('span', { class: 'mini' }, 'BWL ' + p.bowlSkill),
         h('span', { class: 'ovr ' + ovrClass(p.ovr) }, String(p.ovr)));
       const bench = t.players.filter(p => !st.xi.includes(p.id));
       this.screen(h('div', {},
-        this.header(t.name + (edit ? ` · default ${st.format === 'TEST' ? 'Test' : st.format} XI` : ' XI'), () => edit ? this.squadScreen(edit.tid, edit.fmt) : st.seriesFix != null ? this.seriesHub() : this.pickTeams()),
+        this.header(t.name + (edit ? ` · default ${st.format === 'TEST' ? 'Test' : st.format} XI` : ' XI'), () => edit ? this.squadScreen(edit.tid, edit.fmt) : st.back ? st.back() : this.pickTeams()),
         h('div', { class: 'note' }, 'Tap a player, then tap another to swap batting positions or bring in a bench player. † = wicket-keeper.'),
         h('div', { class: 'list' }, st.xi.map((id, i) => row(P(id), i, true))),
         h('div', { class: 'section' }, h('h3', {}, 'Wicket-keeper'),
           h('select', { class: 'sel-input', onchange: e => { st.keeper = e.target.value; render(); } }, st.xi.map(id => { const o = h('option', { value: id }, P(id).name); if (id === st.keeper) o.selected = true; return o; }))),
         h('h3', { class: 'sub' }, 'Bench'),
         h('div', { class: 'list' }, bench.map(p => row(p, 0, false))),
-        edit ? h('div', { class: 'bottom-bar' }, h('button', { class: 'btn gold wide', onclick: () => { this.saveDefaultXI(t, st.format, st.xi, st.keeper); this.squadScreen(edit.tid, edit.fmt); } }, '💾 Save default XI'))
-          : h('div', { class: 'bottom-bar' }, h('button', { class: 'btn', onclick: () => this.saveDefaultXI(t, st.format, st.xi, st.keeper) }, '💾 Save as default'), h('button', { class: 'btn gold wide', onclick: () => this.toss() }, 'Next: Toss →')),
+        edit ? h('div', { class: 'bottom-bar' }, h('button', { class: 'btn gold wide', onclick: () => { this.saveDefaultXI(t, st.format, st.xi, st.keeper); this.squadScreen(edit.tid, edit.fmt); } }, 'Save default XI'))
+          : h('div', { class: 'bottom-bar' }, h('button', { class: 'btn', onclick: () => this.saveDefaultXI(t, st.format, st.xi, st.keeper) }, 'Save as default'), h('button', { class: 'btn gold wide', onclick: () => this.toss() }, 'Next: Toss →')),
       ));
     };
     render();
@@ -206,8 +225,8 @@ export class UI {
       const coin = h('div', { class: 'coin spin' }, res === 'Heads' ? 'H' : 'T');
       if (won) {
         this.modal('You won the toss!', h('div', { class: 'center' }, coin, h('p', {}, `It's ${res}. What will you do?`)), [
-          { label: '🏏 Bat first', cls: 'gold', fn: () => this.begin(true) },
-          { label: '⚾ Bowl first', fn: () => this.begin(false) },
+          { label: 'Bat first', cls: 'gold', fn: () => this.begin(true) },
+          { label: 'Bowl first', fn: () => this.begin(false) },
         ]);
       } else {
         const batFirst = Math.random() < (st.format === 'TEST' ? 0.75 : 0.5);
@@ -217,19 +236,20 @@ export class UI {
       }
     };
     this.screen(h('div', {},
-      this.header('Toss', () => this.lineup()),
+      this.header('Toss', () => st.locked ? st.back() : this.lineup()),
       h('div', { class: 'toss' },
         h('div', { class: 'vs' }, this.teamBadge(this.teams[st.user], 70), h('b', {}, 'vs'), this.teamBadge(opp, 70)),
+        h('p', { class: 'note' }, `${st.format === 'TEST' ? 'Test match' : st.format + ', ' + st.overs + ' overs'} · ${C.PITCHES[st.pitch || 'balanced'].name} pitch, ${C.WEATHER[st.weather || 'clear'].name.toLowerCase()}`),
         h('p', {}, 'Call it!'),
         h('div', { class: 'btn-row' }, h('button', { class: 'btn big gold', onclick: () => doToss('Heads') }, 'Heads'), h('button', { class: 'btn big', onclick: () => doToss('Tails') }, 'Tails')),
       )));
   }
   begin(userBatsFirst) {
     const st = this.setup;
-    this.app.settings.time = st.time; this.app.saveSettings();
-    const cfg = { format: st.format, overs: st.overs, teamA: st.user, teamB: st.opp, xiA: st.xi, xiB: st.oppXI, keeperA: st.keeper, keeperB: st.oppKeeper, userTeam: 0 };
-    const m = R.newMatch(cfg, this.teams);
-    m.time = st.time;
+    this.app.settings.time = st.time; if (!st.ctx) this.app.settings.fav = st.user; this.app.saveSettings();
+    const cfg = { format: st.format, overs: st.overs, teamA: st.user, teamB: st.opp, xiA: st.xi, xiB: st.oppXI, keeperA: st.keeper, keeperB: st.oppKeeper, userTeam: 0, difficulty: st.difficulty, pitch: st.pitch, weather: st.weather, time: st.format === 'TEST' ? 'day' : st.time, ctx: st.ctx, focus: st.focus };
+    const m = R.newMatch(cfg, this.teams); if (st.intent) m.intent = st.intent;
+    if (st.seriesFix != null) { m.seriesFix = st.seriesFix; m.seriesId = this.app.series.id; }
     m.toss = { userBatsFirst };
     if (st.seriesFix != null) { m.seriesFix = st.seriesFix; m.seriesId = this.app.series.id; }
     R.startInnings(m, userBatsFirst ? 0 : 1);
@@ -267,25 +287,27 @@ export class UI {
     const T = this.teams;
     const idx = S.advance(s, T); this.app.saveSeries();
     const f = idx >= 0 ? s.fixtures[idx] : null;
+    if (f && !f.pitch) { f.pitch = M.randomPitch(); f.weather = M.randomWeather(); f.time = s.format === 'TEST' ? 'day' : ['day', 'daynight', 'night'][idx % 3]; this.app.saveSeries(); }
     const short = id => T[id] ? T[id].short : S.refLabel(id);
     const statLine = x => `${x.r} runs (HS ${x.hs}) · ${x.w} wkts`;
     const quit = () => { this.app.series = null; this.app.saveSeries(); this.mainMenu(); };
     const play = () => {
-      this.setup = { format: s.format, overs: s.overs, time: s.format === 'TEST' ? 'day' : 'night', user: s.user, opp: f.a === s.user ? f.b : f.a, seriesFix: idx };
-      this.lineup();
+      const go = () => { this.setup = { format: s.format, overs: s.overs, time: f.time, pitch: f.pitch, weather: f.weather, user: s.user, opp: f.a === s.user ? f.b : f.a, seriesFix: idx, back: () => this.seriesHub() }; this.lineup(); };
+      if (this.app.loadMatch()) this.confirm('Another match is in progress. Starting this one replaces it.', go); else go();
     };
     const sim = () => { const m = S.simFixture(s, f, T); S.record(s, f, m, T); this.app.saveSeries(); this.toast(f.res.text, 2500); this.seriesHub(); };
     const parts = [this.header(s.name, () => this.mainMenu())];
-    if (s.bilateral) { const { w, d } = S.seriesScore(s); parts.push(h('p', { class: 'center big-note' }, `${T[s.user].short} ${w[s.user]} – ${w[s.opp]} ${T[s.opp].short}` + (d ? ` · ${d} drawn` : ''))); }
+    if (s.bilateral) { const { w, d } = S.seriesScore(s); parts.push(h('p', { class: 'center big-note' }, `${T[s.user].short} ${w[s.user]} - ${w[s.opp]} ${T[s.opp].short}` + (d ? ` · ${d} drawn` : ''))); }
     if (s.done) {
       const champ = s.champion && T[s.champion];
       parts.push(h('div', { class: 'section center' }, champ ? this.teamBadge(champ, 70) : null,
-        h('p', { class: 'big-note' }, s.bilateral ? (champ ? `${champ.name} win the series` : 'Series drawn') : `🏆 ${champ.name} are champions!`),
+        h('p', { class: 'big-note' }, s.bilateral ? (champ ? `${champ.name} win the series` : 'Series drawn') : `${champ.name} are champions!`),
         s.pos ? h('div', { class: 'pom' }, h('small', {}, 'Player of the Series'), h('b', {}, s.stats[s.pos].name), h('span', {}, statLine(s.stats[s.pos]))) : null));
     } else {
       parts.push(h('div', { class: 'section' }, h('h3', {}, 'Next · ' + f.name),
         h('div', { class: 'vs' }, this.teamBadge(T[f.a], 56), h('b', {}, 'vs'), this.teamBadge(T[f.b], 56)),
-        h('div', { class: 'btn-row' }, h('button', { class: 'btn gold', onclick: play }, '▶ Play'), h('button', { class: 'btn', onclick: sim }, '⏩ Simulate'))));
+        h('p', { class: 'note center' }, `${C.PITCHES[f.pitch].name} pitch, ${C.WEATHER[f.weather].name.toLowerCase()}, ${C.TIMES[f.time].toLowerCase()}`),
+        h('div', { class: 'btn-row' }, h('button', { class: 'btn gold', onclick: play }, 'Play'), h('button', { class: 'btn', onclick: sim }, 'Simulate'))));
     }
     // points tables of the latest group stage
     for (let i = s.stage; i >= 0; i--) if (s.groups[i]) {
@@ -302,13 +324,13 @@ export class UI {
     if (done.length) parts.push(h('h3', { class: 'sub' }, 'Latest results'), h('div', { class: 'list' }, done.map(x => h('div', { class: 'p-row' }, h('div', { class: 'p-main' }, h('b', {}, `${short(x.a)} v ${short(x.b)} · ${x.name}`), h('small', {}, x.res.score + ' · ' + x.res.text))))));
     const lead = (k, fmt) => Object.values(s.stats).sort((a, b) => b[k] - a[k]).slice(0, 5).filter(x => x[k] > 0).map(x => h('div', { class: 'ln' }, h('span', {}, `${x.name} (${short(x.team)})`), h('b', {}, fmt(x))));
     if (Object.keys(s.stats).length) parts.push(h('h3', { class: 'sub' }, 'Most runs'), h('div', {}, lead('r', x => `${x.r} (HS ${x.hs})`)), h('h3', { class: 'sub' }, 'Most wickets'), h('div', {}, lead('w', x => `${x.w} wkts · ${x.rc} runs`)));
-    parts.push(h('div', { class: 'section btn-col' }, s.done ? h('button', { class: 'btn gold', onclick: quit }, 'Finish') : h('button', { class: 'btn danger', onclick: () => this.confirm('Abandon this series?', quit) }, '🗑 Abandon series')));
+    parts.push(h('div', { class: 'section btn-col' }, s.done ? h('button', { class: 'btn gold', onclick: quit }, 'Finish') : h('button', { class: 'btn danger', onclick: () => this.confirm('Abandon this series?', quit) }, 'Abandon series')));
     this.screen(h('div', {}, parts));
   }
 
   // ================= practice =================
   practiceSetup() {
-    const st = { mode: 'bat', userTeam: 'AUS', oppTeam: 'IND', user: null, opp: null };
+    const st = { mode: 'bat', userTeam: this.app.settings.fav || 'AUS', oppTeam: this.app.settings.fav === 'IND' ? 'AUS' : 'IND', user: null, opp: null, pitch: 'balanced', weather: 'clear' };
     const render = () => {
       const ut = this.teams[st.userTeam], ot = this.teams[st.oppTeam];
       const users = ut.players.filter(p => st.mode === 'bat' ? true : p.style !== '-').sort((a, b) => (st.mode === 'bat' ? b.batSkill - a.batSkill : b.bowlSkill - a.bowlSkill));
@@ -320,11 +342,13 @@ export class UI {
       this.screen(h('div', {},
         this.header('Practice Nets', () => this.mainMenu()),
         h('div', { class: 'section' }, h('div', { class: 'grid2' },
-          h('button', { class: 'card-btn ' + (st.mode === 'bat' ? 'sel' : ''), onclick: () => { st.mode = 'bat'; render(); } }, h('b', {}, '🏏 Batting'), h('small', {}, 'Face an AI bowler')),
-          h('button', { class: 'card-btn ' + (st.mode === 'bowl' ? 'sel' : ''), onclick: () => { st.mode = 'bowl'; render(); } }, h('b', {}, '⚾ Bowling'), h('small', {}, 'Bowl at an AI batter')))),
+          h('button', { class: 'card-btn ' + (st.mode === 'bat' ? 'sel' : ''), onclick: () => { st.mode = 'bat'; render(); } }, h('b', {}, 'Batting'), h('small', {}, 'Face an AI bowler')),
+          h('button', { class: 'card-btn ' + (st.mode === 'bowl' ? 'sel' : ''), onclick: () => { st.mode = 'bowl'; render(); } }, h('b', {}, 'Bowling'), h('small', {}, 'Bowl at an AI batter')))),
         h('div', { class: 'section' }, h('h3', {}, st.mode === 'bat' ? 'Your batter' : 'Your bowler'), teamSel('userTeam'), sel(users, 'user', p => st.mode === 'bat' ? 'BAT ' + p.batSkill : p.style + ' ' + p.bowlSkill)),
         h('div', { class: 'section' }, h('h3', {}, st.mode === 'bat' ? 'Opposition bowler' : 'Opposition batter'), teamSel('oppTeam'), sel(opps, 'opp', p => st.mode === 'bat' ? p.style + ' ' + p.bowlSkill : 'BAT ' + p.batSkill)),
-        h('div', { class: 'bottom-bar' }, h('button', { class: 'btn gold wide', onclick: () => { this.clearScreens(); this.app.startPractice({ mode: st.mode, batter: st.mode === 'bat' ? st.user : st.opp, bowler: st.mode === 'bat' ? st.opp : st.user }); } }, 'Start Nets')),
+        this.sect('Pitch', this.chipRow(Object.entries(C.PITCHES).map(([k, v]) => [k, v.name]), st.pitch, v => { st.pitch = v; render(); })),
+        this.sect('Sky', this.chipRow(Object.entries(C.WEATHER).map(([k, v]) => [k, v.name]), st.weather, v => { st.weather = v; render(); })),
+        h('div', { class: 'bottom-bar' }, h('button', { class: 'btn gold wide', onclick: () => { this.clearScreens(); this.app.startPractice({ pitch: st.pitch, weather: st.weather, mode: st.mode, batter: st.mode === 'bat' ? st.user : st.opp, bowler: st.mode === 'bat' ? st.opp : st.user }); } }, 'Start Nets')),
       ));
     };
     render();
@@ -339,9 +363,9 @@ export class UI {
       h('div', { class: 'team-grid' }, this.catIds(cat).map(id => this.teams[id]).map(t => h('button', { class: 'team-tile', onclick: () => this.squadScreen(t.id) }, this.teamBadge(t, 40), h('span', {}, t.name), h('small', {}, t.players.length + ' players')))),
       h('div', { class: 'section' }, h('h3', {}, 'Data'),
         h('div', { class: 'btn-col' },
-          h('button', { class: 'btn', onclick: () => this.importDialog() }, '⬇️ Import players (CSV / JSON)'),
-          h('button', { class: 'btn', onclick: () => this.exportDialog() }, '⬆️ Export players (CSV)'),
-          h('button', { class: 'btn danger', onclick: () => this.modal('Reset all players?', h('p', {}, 'This restores the built-in database and removes your edits.'), [{ label: 'Cancel' }, { label: 'Reset', cls: 'danger', fn: () => { this.app.resetTeams(); this.toast('Players reset'); this.teamsScreen(); } }]) }, '♻️ Reset to defaults'))),
+          h('button', { class: 'btn', onclick: () => this.importDialog() }, 'Import players (CSV / JSON)'),
+          h('button', { class: 'btn', onclick: () => this.exportDialog() }, 'Export players (CSV)'),
+          h('button', { class: 'btn danger', onclick: () => this.modal('Reset all players?', h('p', {}, 'This restores the built-in database and removes your edits.'), [{ label: 'Cancel' }, { label: 'Reset', cls: 'danger', fn: () => { this.app.resetTeams(); this.toast('Players reset'); this.teamsScreen(); } }]) }, 'Reset to defaults'))),
     ));
   }
   squadScreen(tid, fmt = 'T20') {
@@ -350,15 +374,15 @@ export class UI {
     this.screen(h('div', {},
       this.header(t.name, () => this.teamsScreen()),
       h('div', { class: 'section', style: 'display:flex;align-items:center;gap:12px' }, this.teamBadge(t, 56),
-        h('label', { class: 'btn' }, '🖼 Set logo', h('input', { type: 'file', accept: 'image/*', style: 'display:none', onchange: e => this.setLogo(t, e.target.files[0], () => this.squadScreen(tid, fmt)) })),
+        h('label', { class: 'btn' }, 'Set logo', h('input', { type: 'file', accept: 'image/*', style: 'display:none', onchange: e => this.setLogo(t, e.target.files[0], () => this.squadScreen(tid, fmt)) })),
         t.logo ? h('button', { class: 'btn ghost', onclick: () => { delete t.logo; this.app.saveTeams(); this.squadScreen(tid, fmt); } }, 'Remove') : null),
       h('div', { class: 'chips center' }, ['T20', 'ODI', 'TEST'].map(f => h('button', { class: 'chip ' + (f === fmt ? 'sel' : ''), onclick: () => this.squadScreen(tid, f) }, f === 'TEST' ? 'Test' : f))),
       h('div', { class: 'list' }, list.map(p => h('div', { class: 'p-row', onclick: () => this.editPlayer(tid, p.id, fmt) },
-        h('span', { class: 'p-num' }, p.pos[fmt] ? String(p.pos[fmt]) : '–'),
+        h('span', { class: 'p-num' }, p.pos[fmt] ? String(p.pos[fmt]) : '-'),
         h('div', { class: 'p-main' }, h('b', {}, `#${p.num} ${p.name}`), h('small', {}, `${ROLE_NAMES[p.role]} · ${p.bat}HB · ${STYLE_NAMES[p.style] || p.style} · ${p.age}y`)),
         h('span', { class: 'mini' }, 'BAT ' + p.batSkill), h('span', { class: 'mini' }, 'BWL ' + p.bowlSkill),
         h('span', { class: 'ovr ' + ovrClass(p.ovr) }, String(p.ovr))))),
-      h('div', { class: 'bottom-bar' }, h('button', { class: 'btn', onclick: () => this.editPlayer(tid, null, fmt) }, '+ Add player'), h('button', { class: 'btn gold wide', onclick: () => this.lineup({ tid, fmt }) }, `✏️ Edit default ${fmt === 'TEST' ? 'Test' : fmt} XI`)),
+      h('div', { class: 'bottom-bar' }, h('button', { class: 'btn', onclick: () => this.editPlayer(tid, null, fmt) }, '+ Add player'), h('button', { class: 'btn gold wide', onclick: () => this.lineup({ tid, fmt }) }, `Edit default ${fmt === 'TEST' ? 'Test' : fmt} XI`)),
     ));
   }
   // Picked from the phone's photos, shrunk to 128px and kept only on this device (in the saved teams)
@@ -421,16 +445,28 @@ export class UI {
     this.screen(h('div', {},
       this.header('Settings', () => this.mainMenu()),
       this.diffRows(() => this.settingsScreen()),
+      choice('running', 'Running between wickets', [['manual', 'You call it'], ['auto', 'Automatic']]),
+      choice('catching', 'Catching', [['manual', 'Tap to catch'], ['auto', 'Automatic']]),
       choice('quality', 'Graphics quality', [['high', 'High'], ['medium', 'Medium'], ['low', 'Battery saver']]),
       choice('camera', 'Batting camera', [['broadcast', 'Broadcast'], ['close', 'Close']]),
       h('div', { class: 'section' },
-        tog('sound', 'Sound effects'), tog('crowdNoise', 'Crowd noise'), tog('pitchMarker', 'Show pitch marker & lengths when batting'), tog('batAssist', 'Batting timing assist'), tog('trail', 'Ball trail')),
-      h('p', { class: 'note' }, 'Graphics changes apply after reopening the app.'),
+        tog('sound', 'Sound effects'), tog('crowdNoise', 'Crowd noise'), tog('pitchMarker', 'Show pitch marker and lengths when batting'), tog('batAssist', 'Batting timing assist'), tog('trail', 'Ball trail'), tog('replays', 'Replays of wickets and sixes'), tog('commentary', 'Text commentary'), tog('pickBatter', 'Choose the next batter')),
+      h('p', { class: 'note' }, 'Graphics quality applies after reopening the app.'),
+      this.sect('Backup', h('p', { class: 'note' }, 'Everything lives on this phone only. Clearing Safari data erases it, so keep a copy of the backup text somewhere safe.'), h('div', { class: 'btn-row' }, h('button', { class: 'btn', onclick: () => this.backupDialog() }, 'Copy backup'), h('button', { class: 'btn', onclick: () => this.restoreDialog() }, 'Restore'))),
       h('div', { class: 'section' }, h('h3', {}, 'About'),
         h('p', { class: 'note' }, `CricMobile build ${__BUILD__ || 'dev'}`, h('br'), this.app.updateStatus),
-        h('button', { class: 'btn', onclick: async () => { const p = this.app.checkUpdate(); this.settingsScreen(); await p; if ($('#screens .about-mark')) this.settingsScreen(); } }, '🔄 Check for updates')),
+        h('button', { class: 'btn', onclick: async () => { const p = this.app.checkUpdate(); this.settingsScreen(); await p; if ($('#screens .about-mark')) this.settingsScreen(); } }, 'Check for updates')),
       h('span', { class: 'about-mark' }),
     ));
+  }
+
+  backupDialog() {
+    const data = this.app.backup(); const ta = h('textarea', { class: 'ta', readonly: '' }); ta.value = data;
+    this.modal('Backup', h('div', {}, h('p', { class: 'note' }, 'Teams, settings, career, tournaments and records in one piece of text.'), ta), [{ label: 'Copy', cls: 'gold', keep: true, fn: () => { ta.select(); const old = () => { try { document.execCommand('copy'); this.toast('Copied'); } catch (e) { this.toast('Select the text and copy it'); } }; if (navigator.clipboard) navigator.clipboard.writeText(data).then(() => this.toast('Copied'), old); else old(); } }, { label: 'Close' }], { cls: 'wide' });
+  }
+  restoreDialog() {
+    const ta = h('textarea', { class: 'ta', placeholder: 'Paste your backup text here' });
+    this.modal('Restore', h('div', {}, h('p', { class: 'note' }, 'This replaces everything currently on this phone.'), ta), [{ label: 'Cancel' }, { label: 'Restore', cls: 'gold', fn: () => { if (this.app.restore(ta.value)) location.reload(); else this.toast('That is not a valid backup', 2400); } }], { cls: 'wide' });
   }
 
   // ================= HUD =================
@@ -443,6 +479,7 @@ export class UI {
         h('div', { class: 'sb-over', id: 'sb-over' })),
       h('div', { id: 'banner' }), h('div', { id: 'timing' }), h('div', { id: 'speed' }),
       h('div', { id: 'meter' }, h('div', { class: 'm-bar' }, h('div', { class: 'm-z z1' }), h('div', { class: 'm-z z2' }), h('div', { class: 'm-z z3' }), h('div', { class: 'm-z z2' }), h('div', { class: 'm-z z1' }), h('div', { class: 'm-z z0' }), h('div', { class: 'm-needle', id: 'm-needle' })), h('div', { class: 'm-label' }, 'TAP IN THE GREEN')),
+      h('div', { id: 'com' }), h('div', { id: 'shot' }), h('div', { id: 'rtag' }), h('div', { id: 'mile' }), h('div', { id: 'drs' }), h('div', { id: 'ring' }, h('i', {}), h('b', {})), h('div', { id: 'live' }),
       h('div', { id: 'controls' }));
     this.root.append(this.hud);
     this.showHUD(false);
@@ -473,11 +510,13 @@ export class UI {
       const rr = R.requiredRate(m);
       info = `Target ${inn.target} · Need ${Math.max(0, rr.need)} off ${rr.balls} · RRR ${rr.rrr.toFixed(2)}`;
     } else info = `${bt.name} · RR ${inn.balls ? (inn.runs * 6 / inn.balls).toFixed(2) : '0.00'}` + (m.toss ? '' : '');
-    if (inn.freeHit) info = '⚡ FREE HIT · ' + info;
+    const lim = C.fieldLimit(m); if (lim.key === 'pp' && !m.superOver) info += ' · Powerplay';
+    if (m.superOver) info = 'Super Over · ' + info;
+    if (inn.freeHit) info = 'FREE HIT · ' + info;
     $('#sb-info').textContent = info;
-    const bline = (pid, star) => { if (!pid) return ''; const s = inn.bs[pid]; return `<b>${star ? '● ' : ''}${sur(m.names[pid])}</b> ${s.r}<small>(${s.b})</small>`; };
+    const bline = (pid, star) => { if (!pid) return ''; const s = inn.bs[pid]; return `<b>${star ? '● ' : ''}${sur(m.names[pid])}</b> ${s.r}<small>(${s.b})</small><i class="cf"><i style="width:${Math.round(C.confidence(m, pid) * 100)}%"></i></i>`; };
     $('#sb-bat1').innerHTML = bline(inn.striker, true); $('#sb-bat2').innerHTML = bline(inn.nonStriker, false);
-    if (inn.curBowler) { const b = inn.bw[inn.curBowler]; $('#sb-bowl').innerHTML = `<span>${sur(m.names[inn.curBowler])}</span> ${b.wkts}-${b.runs} <small>(${R.oversStr(b.balls)})</small>`; }
+    if (inn.curBowler) { const b = inn.bw[inn.curBowler]; $('#sb-bowl').innerHTML = `<span>${sur(m.names[inn.curBowler])}</span> ${b.wkts}-${b.runs} <small>(${R.oversStr(b.balls)})</small><i class="cf st"><i style="width:${Math.round(C.stamina(m, inn.curBowler, m.styles[inn.curBowler]) * 100)}%"></i></i>`; }
     $('#sb-over').innerHTML = inn.overBalls.map(x => `<i class="bl b${x.replace(/\d/g, '') || x}">${x === '0' ? '•' : x}</i>`).join('');
   }
 
@@ -485,8 +524,8 @@ export class UI {
   hideControls() { $('#controls').innerHTML = ''; this.showMeter(false); }
   showBatControls(game) {
     const c = $('#controls'); c.innerHTML = '';
-    const seg = h('div', { class: 'seg' }, [['defend', 'DEFEND'], ['drive', 'DRIVE'], ['loft', 'LOFT']].map(([k, l]) => h('button', { class: 'seg-b ' + (this.shotMode === k ? 'sel' : ''), onpointerdown: (e) => { e.stopPropagation(); this.shotMode = k; [...seg.children].forEach(b => b.classList.toggle('sel', b.textContent === l)); } }, l)));
-    c.append(h('div', { class: 'bat-hint', id: 'bat-hint' }, 'Swipe: ↓ straight · ← → sides · ↑ behind'), seg);
+    const seg = h('div', { class: 'seg' }, [['defend', 'DEFEND'], ['drive', 'GROUND'], ['sweep', 'SWEEP'], ['loft', 'LOFT']].map(([k, l]) => h('button', { class: 'seg-b ' + (this.shotMode === k ? 'sel' : ''), onpointerdown: (e) => { e.stopPropagation(); this.shotMode = k; [...seg.children].forEach(b => b.classList.toggle('sel', b.textContent === l)); } }, l)));
+    c.append(h('div', { class: 'bat-hint', id: 'bat-hint' }, 'Swipe to play · ↓ straight · ← → sides · ↑ behind'), seg);
   }
   hideBatHint() { const e = $('#bat-hint'); if (e) e.style.opacity = 0; }
   showBowlControls(game) {
@@ -495,11 +534,12 @@ export class UI {
     const types = spin ? SPIN_TYPES : PACE_TYPES;
     const chips = h('div', { class: 'chips scroll' }, Object.entries(types).map(([k, v]) => h('button', { class: 'chip ' + (game.deliveryType === k ? 'sel' : ''), onpointerdown: (e) => { e.stopPropagation(); game.setDeliveryType(k); [...chips.children].forEach(b => b.classList.toggle('sel', b.dataset.k === k)); }, 'data-k': k }, k === 'wrong' ? spinVariationName(game.bowler.style) : v.name)));
     if (!types[game.deliveryType]) game.setDeliveryType('stock');
-    const fp = h('button', { class: 'chip', onpointerdown: (e) => { e.stopPropagation(); const i = FIELD_PRESETS.indexOf(game.fieldPreset); game.fieldPreset = FIELD_PRESETS[(i + 1) % FIELD_PRESETS.length]; fp.textContent = 'Field: ' + game.fieldPreset; game.setupBall(); } }, 'Field: ' + game.fieldPreset);
+    const fp = h('button', { class: 'chip', onpointerdown: (e) => { e.stopPropagation(); this.fieldMenu(() => game.setupBall()); } }, 'Field: ' + game.fieldPreset);
+    const rw = h('button', { class: 'chip', onpointerdown: (e) => { e.stopPropagation(); game.round = !game.round; game.setupBall(); } }, game.round ? 'Round the wicket' : 'Over the wicket');
     const bowl = h('button', { class: 'btn gold bowl-btn', onpointerdown: (e) => { e.stopPropagation(); this.hideControls(); game.startRunUp(); } }, 'BOWL');
-    c.append(h('div', { class: 'bat-hint' }, 'Drag on the pitch to aim · ' + game.bowler.name + ' · ' + (STYLE_NAMES[game.bowler.style] || '')), chips, h('div', { class: 'row-b' }, fp, bowl));
+    c.append(h('div', { class: 'bat-hint' }, 'Drag on the pitch to aim · ' + game.bowler.name + ' · ' + (STYLE_NAMES[game.bowler.style] || '')), chips, h('div', { class: 'chips' }, fp, rw), h('div', { class: 'row-b' }, bowl));
   }
-  showMeter(v) { $('#meter').style.display = v ? 'block' : 'none'; if (v) { $('#meter').classList.remove('locked'); } }
+  showMeter(v) { if (v) $('#controls').innerHTML = ''; $('#meter').style.display = v ? 'block' : 'none'; if (v) { $('#meter').classList.remove('locked'); } }
   updateMeter(v) { $('#m-needle').style.left = (v * 100) + '%'; }
   meterLocked(v) { $('#meter').classList.add('locked'); }
   timing(text, cls) {
@@ -523,6 +563,7 @@ export class UI {
       st = { x: e.clientX, y: e.clientY, t: performance.now(), fired: false };
       if (g.phase === 'aim') { const n = norm(e); g.setAimFromScreen(n.x, n.y); }
       else if (g.phase === 'runup' && g.userRole() === 'bowl') g.lockMeter();
+      else if (g.catchTap()) st.fired = true;
       layer.setPointerCapture && layer.setPointerCapture(e.pointerId);
     });
     layer.addEventListener('pointermove', (e) => {
@@ -551,8 +592,9 @@ export class UI {
       const b = inn.bw[p.id]; const ok = R.canBowl(m, p.id);
       const ov = b ? R.oversStr(b.balls) : '0.0';
       return h('div', { class: 'p-row ' + (ok ? '' : 'dis'), onclick: () => { if (!ok) return; md.close(); cb(p.id); } },
-        h('div', { class: 'p-main' }, h('b', {}, p.name), h('small', {}, `${STYLE_NAMES[p.style] || '—'} · BWL ${p.bowlSkill}`)),
+        h('div', { class: 'p-main' }, h('b', {}, p.name), h('small', {}, `${STYLE_NAMES[p.style] || '-'} · BWL ${p.bowlSkill}`)),
         h('span', { class: 'mini' }, b ? `${b.wkts}-${b.runs}` : '0-0'), h('span', { class: 'mini' }, `${ov}${m.overs ? '/' + m.maxBowlerOvers : ''} ov`),
+        h('span', { class: 'fit' }, h('i', { style: `width:${Math.round(C.stamina(m, p.id, p.style) * 100)}%` })),
         p.id === inn.lastOverBowler ? h('span', { class: 'mini warn' }, 'last over') : (p.id === m.keeper[inn.bowl] ? h('span', { class: 'mini warn' }, 'keeper') : null));
     });
     const over = Math.floor(inn.balls / 6) + 1;
@@ -600,13 +642,14 @@ export class UI {
       h('div', { class: 'two' }, h('div', {}, bats.map(b => h('div', { class: 'ln' }, h('span', {}, sur(m.names[b.id])), h('b', {}, `${b.r}${b.out ? '' : '*'} (${b.b})`)))),
         h('div', {}, bowls.map(b => h('div', { class: 'ln' }, h('span', {}, sur(m.names[b.id])), h('b', {}, `${b.wkts}-${b.runs}`))))));
   }
-  scorecard(m) {
+  scorecard(m, hold) {
     const tabs = m.innings.map((inn, i) => inn);
     let cur = m.cur;
     const body = h('div', {});
     const render = () => {
       body.innerHTML = '';
       const inn = m.innings[cur]; const t = this.teams[m.teamIds[inn.bat]];
+      const pre = inn.synthetic || inn.resumed;
       body.append(h('div', { class: 'chips center' }, tabs.map((x, i) => h('button', { class: 'chip ' + (i === cur ? 'sel' : ''), onclick: () => { cur = i; render(); } }, `${this.teams[m.teamIds[x.bat]].short} ${R.score(x.runs, x.wkts)}`))));
       const tb = h('table', { class: 'card' }, h('tr', {}, h('th', {}, 'Batter'), h('th', {}, ''), h('th', {}, 'R'), h('th', {}, 'B'), h('th', {}, '4s'), h('th', {}, '6s'), h('th', {}, 'SR')));
       inn.order.forEach(id => {
@@ -619,10 +662,12 @@ export class UI {
       const bw = h('table', { class: 'card' }, h('tr', {}, h('th', {}, 'Bowler'), h('th', {}, 'O'), h('th', {}, 'M'), h('th', {}, 'R'), h('th', {}, 'W'), h('th', {}, 'Econ')));
       inn.bowlerOrder.forEach(id => { const b = inn.bw[id]; bw.append(h('tr', {}, h('td', {}, sur(m.names[id])), h('td', {}, R.oversStr(b.balls)), h('td', {}, String(b.maidens)), h('td', {}, String(b.runs)), h('td', {}, String(b.wkts)), h('td', {}, b.balls ? (b.runs * 6 / b.balls).toFixed(2) : '-'))); });
       const fow = h('p', { class: 'note' }, 'FoW: ' + inn.fow.map(f => `${f.wkt}-${f.score} (${sur(m.names[f.pid])}, ${f.over})`).join(', '));
+      if (pre) body.append(h('p', { class: 'note' }, inn.synthetic ? 'Played before the challenge began. Only the total is known.' : `The challenge began at ${inn.resumed.r}/${inn.resumed.w}. Individual scores count from there.`));
+      if (inn.synthetic) { body.append(tot); return; }
       body.append(h('h3', { class: 'sub' }, t.name), tb, tot, inn.fow.length ? fow : null, bw);
     };
     render();
-    this.modal('Scorecard', body, [{ label: 'Close', cls: 'gold' }], { cls: 'wide tall' });
+    this.modal('Scorecard', body, [{ label: 'Close', cls: 'gold' }], { cls: 'wide tall', hold });
   }
   pauseMenu() {
     const g = this.game, m = g.m; if (!m) return;
@@ -630,37 +675,49 @@ export class UI {
     const inn = R.curInn(m);
     const userBat = !prac && m.userTeam === inn.bat;
     g.paused = true;
+    if (g.phase === 'replay' || g.phase === 'cut') g.skip();
     const btn = (label, fn, cls = '') => h('button', { class: 'btn ' + cls, onclick: () => { g.paused = false; md.close(); fn(); } }, label);
-    const items = [btn('▶ Resume', () => { }, 'gold')];
+    const items = [btn('Resume', () => { }, 'gold')];
     if (!prac) {
-      items.push(btn('📋 Scorecard', () => this.scorecard(m)));
-      items.push(btn('⏩ Sim this over', () => g.simulate('over')));
-      items.push(btn('⏭ Sim to end of innings', () => this.confirm('Simulate the rest of this innings?', () => g.simulate('innings'))));
-      items.push(btn('🏁 Sim to end of match', () => this.confirm('Simulate the rest of the match?', () => g.simulate('match'))));
-      if (m.format === 'TEST' && userBat && !inn.done) items.push(btn('✋ Declare innings', () => this.confirm('Declare now at ' + R.score(inn.runs, inn.wkts) + '?', () => { R.declare(m); g.save(); g.clearHumans(); g.phase = 'idle'; g.nextBall(); })));
+      items.push(btn('Scorecard', () => this.scorecard(m, true)));
+      items.push(btn('Match centre: charts and commentary', () => this.analysis(m, { hold: true })));
+      items.push(h('div', { class: 'grid2' }, btn('Sim 1 over', () => g.simulate('over')), btn(m.format === 'TEST' ? 'Sim 15 overs' : 'Sim 5 overs', () => g.simulate(m.format === 'TEST' ? '15' : '5'))));
+      items.push(btn('Sim to end of innings', () => this.confirm('Simulate the rest of this innings?', () => g.simulate('innings'))));
+      items.push(btn('Sim to end of match', () => this.confirm('Simulate the rest of the match?', () => g.simulate('match'))));
+      if (m.format === 'TEST' && userBat && !inn.done && !m.focus) items.push(btn('Declare innings', () => this.confirm('Declare now at ' + inn.runs + '/' + inn.wkts + '?', () => { R.declare(m); g.save(); g.clearHumans(); g.phase = 'idle'; g.nextBall(); })));
     }
-    items.push(btn('🎚 Difficulty', () => { g.paused = true; const body = h('div', {}); const fill = () => body.replaceChildren(...this.diffRows(fill)); fill(); this.modal('Difficulty', body, [{ label: 'Done', cls: 'gold', fn: () => { g.paused = false; } }], { cls: 'wide' }); }));
-    items.push(btn('🔊 Sound: ' + (this.app.settings.sound ? 'On' : 'Off'), () => { this.app.settings.sound = !this.app.settings.sound; this.app.audio.setOn(this.app.settings.sound); this.app.saveSettings(); }));
-    items.push(btn(prac ? '🚪 Leave nets' : '💾 Save & quit', () => this.mainMenu(), 'ghost'));
-    if (!prac) items.push(btn('🗑 Abandon match', () => this.confirm('Abandon this match? It cannot be resumed.', () => { this.app.clearMatch(); this.mainMenu(); }), 'danger'));
+    if (!g.m.difficulty) items.push(btn('Difficulty', () => { g.paused = true; const body = h('div', {}); const fill = () => body.replaceChildren(...this.diffRows(fill)); fill(); this.modal('Difficulty', body, [{ label: 'Done', cls: 'gold', fn: () => { g.paused = false; } }], { cls: 'wide' }); }));
+    items.push(btn('Sound: ' + (this.app.settings.sound ? 'On' : 'Off'), () => { this.app.settings.sound = !this.app.settings.sound; this.app.audio.setOn(this.app.settings.sound); this.app.saveSettings(); }));
+    items.push(btn(prac ? 'Leave nets' : 'Save & quit', () => this.mainMenu(), 'ghost'));
+    if (!prac) items.push(btn('Abandon match', () => this.confirm('Abandon this match? It cannot be resumed.', () => { this.app.clearMatch(); this.mainMenu(); }), 'danger'));
     const md = this.modal('Paused', h('div', { class: 'btn-col' }, items), []);
   }
-  confirm(text, fn) { this.modal(text, null, [{ label: 'Cancel' }, { label: 'Yes', cls: 'gold', fn }]); }
+  confirm(text, fn) { this.modal(text, null, [{ label: 'Cancel' }, { label: 'Yes', cls: 'gold', fn }], { hold: true }); }
 
   matchOver(m) {
-    this.app.clearMatch();
-    const inSeries = m.seriesFix != null;
-    if (inSeries) this.app.recordSeriesMatch(m);
-    const res = R.resultText(m, this.teams);
+    this.app.clearMatch(); if (m.recorded) return; m.recorded = true;
+    const res = R.resultText(m, this.teams), g = this.app.game;
     const pom = this.playerOfMatch(m);
     const userWon = m.result.winner === m.userTeam;
-    this.app.game.stadium.drawBoard({ l1: 'RESULT', l2: m.result.winner >= 0 ? this.teams[m.teamIds[m.result.winner]].short + ' WIN' : (m.result.by === 'tie' ? 'TIE' : 'DRAW'), l3: '' });
-    if (userWon) { this.app.audio.roar(1.5, 4); this.app.game.stadium.cheer = 1; }
-    this.modal(userWon ? '🏆 Victory!' : m.result.winner === -1 ? 'Match over' : 'Defeat', h('div', {},
-      h('p', { class: 'center big-note' }, res),
-      m.innings.map(inn => this.inningsSummary(m, inn)),
-      pom ? h('div', { class: 'pom' }, h('small', {}, 'Player of the Match'), h('b', {}, m.names[pom.id]), h('span', {}, pom.line)) : null,
-    ), [{ label: 'Scorecard', keep: true, fn: () => this.scorecard(m) }, inSeries ? { label: 'Continue series', cls: 'gold', fn: () => this.seriesHub() } : { label: 'Main menu', cls: 'gold', fn: () => this.mainMenu() }], { cls: 'wide tall' });
+    g.stadium.drawBoard({ l1: 'RESULT', l2: m.result.winner >= 0 ? this.teams[m.teamIds[m.result.winner]].short + ' WIN' : (m.result.by === 'tie' ? 'TIE' : 'DRAW'), l3: '' });
+    const ex = this.finishMode(m, pom);
+    const got = recordMatch(this.app.stats, m, this.teams, ex.ach); this.app.saveStats();
+    if (userWon) { this.app.audio.roar(1.5, 4); g.stadium.cheer = 1; const k = this.teams[m.teamIds[m.userTeam]].kit; g.fx.confetti([k[0], k[1], '#ffffff', '#ffd23f']); g.fx.show([k[0], '#ffd23f', '#ffffff'], 6); }
+    const show = () => {
+      const canSO = m.result.by === 'tie' && m.overs && !ex.noSO, btns = [];
+      if (g.clips.length) btns.push({ label: `Highlights (${g.clips.length})`, fn: () => { this.showHUD(true); g.playHighlights(show); } });
+      btns.push({ label: 'Scorecard', keep: true, fn: () => this.scorecard(m) }, { label: 'Match centre', keep: true, fn: () => this.analysis(m) });
+      if (ex.retry && !userWon) btns.push({ label: 'Try again', fn: ex.retry });
+      if (canSO) btns.push({ label: 'Super Over', cls: 'gold', fn: () => this.app.startMatch(M.buildSuperOver(m, this.teams)) });
+      if (!ex.mustSO) btns.push({ label: ex.label, cls: canSO ? '' : 'gold', fn: ex.fn });
+      this.modal(userWon ? 'Victory!' : m.result.winner === -1 ? 'Match over' : 'Defeat', h('div', {},
+        h('p', { class: 'center big-note' }, res), ex.nodes,
+        got.length ? h('div', { class: 'got' }, got.map(a => h('div', {}, h('b', {}, '★ ' + a.name), h('span', {}, a.desc)))) : null,
+        m.innings.filter(i => !i.synthetic).map(inn => this.inningsSummary(m, inn)),
+        pom ? h('div', { class: 'pom' }, h('small', {}, 'Player of the Match'), h('b', {}, m.names[pom.id]), h('span', {}, pom.line)) : null,
+      ), btns, { cls: 'wide tall' });
+    };
+    show();
   }
   playerOfMatch(m) {
     const sc = {};
@@ -677,3 +734,6 @@ export class UI {
     return best;
   }
 }
+
+installHub(UI, h);
+installManager(UI, h);

@@ -56,6 +56,9 @@ export function planDelivery(d) {
   kmh *= 0.94 + 0.06 * (d.pace == null ? 1 : d.pace);
   let swing = 0, dev = 0, cor = spin ? 0.42 : 0.5, fric = spin ? 0.78 : 0.86, extraH = 0;
   const t = d.type;
+  const M = d.mods || { swing: 1, seam: 1, turn: 1, bounce: 1, uneven: 0 };
+  const st = d.stamina == null ? 1 : d.stamina;
+  if (!spin) kmh *= 0.94 + 0.06 * st;
   if (!spin) {
     const swingMag = (1.2 + 2.2 * skill) * (d.ballAge != null ? clamp(1.3 - d.ballAge / 25, 0.35, 1.3) : 1);
     if (t === 'stock') { swing = rnd(-0.5, 0.5); dev = rnd(-0.45, 0.45) * (0.5 + skill); }
@@ -74,9 +77,11 @@ export function planDelivery(d) {
     if (t === 'wrong') { dev = -turn * s * 0.9; }
     dev += rnd(-0.12, 0.12);
   }
+  swing *= spin ? 1 : M.swing; dev *= spin ? M.turn : M.seam;
+  cor *= M.bounce * (1 + clamp(gauss(), -2.2, 2.2) * M.uneven);
   // accuracy scatter
   const acc = (1 - skill);
-  const errMul = 0.45 + 2.2 * (d.err || 0);
+  const errMul = (0.45 + 2.2 * (d.err || 0)) * (1 + (1 - st) * 0.5);
   let len = d.target.len + gauss() * (0.08 + 0.75 * acc) * errMul;
   let u = d.target.u + gauss() * (0.035 + 0.3 * acc) * errMul;
   len = clamp(len, -0.5, 14);
@@ -141,7 +146,9 @@ export function sampleAt(samples, t) {
   return { t, x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, z: a.z + (b.z - a.z) * f, air: a.air };
 }
 
-// Analyse a missed / left delivery: pad, stumps, wide
+// Analyse a missed / left delivery: pad, stumps, wide.
+// res.track holds what ball tracking would show, res.trueOut the correct decision and
+// res.lbw the on-field call, which can be wrong.
 export function missAnalysis(sim, pl, format) {
   const s = pl.offSign;
   const pad = sim.cross.pad, st = sim.cross.stumps;
@@ -150,16 +157,23 @@ export function missAnalysis(sim, pl, format) {
     const u = pad.x * s;
     if (u > -0.24 && u < 0.07 && pad.y < 0.75) {
       res.hitsPad = true;
-      // LBW rules
-      const bounceU = sim.bounce ? sim.bounce.x * s : 0;
-      const pitchedOutsideLeg = sim.bounce && bounceU < -(STUMP_HALF + BALL_R);
-      const inLine = Math.abs(pad.x) < STUMP_HALF + BALL_R + 0.02;
-      if (st && !pitchedOutsideLeg && inLine) {
-        const hitting = Math.abs(st.x) < STUMP_HALF + BALL_R && st.y < STUMP_H + BALL_R;
+      const bounceU = sim.bounce && sim.bounce.t < pad.t ? sim.bounce.x * s : null;
+      const R = STUMP_HALF + BALL_R;
+      const pitch = bounceU == null ? 'full' : bounceU < -R ? 'leg' : bounceU > R ? 'off' : 'line';
+      const ax = Math.abs(pad.x);
+      const impact = ax < STUMP_HALF ? 'line' : ax < R + 0.02 ? 'umpire' : 'outside';
+      let wkt = 'missing';
+      if (st) {
+        const hitting = Math.abs(st.x) < R && st.y < STUMP_H + BALL_R;
         const clear = Math.abs(st.x) < STUMP_HALF - 0.02 && st.y < STUMP_H - 0.04;
-        if (clear) res.lbw = true;
-        else if (hitting) { res.lbwClose = true; res.lbw = Math.random() < 0.5; }
+        wkt = clear ? 'hitting' : hitting ? 'umpire' : 'missing';
       }
+      res.track = { pitch, impact, wkt };
+      const dead = pitch === 'leg' || impact === 'outside' || wkt === 'missing';
+      const marginal = !dead && (impact === 'umpire' || wkt === 'umpire');
+      res.lbwClose = marginal;
+      res.trueOut = !dead && !marginal;
+      res.lbw = Math.random() < (res.trueOut ? 0.93 : marginal ? 0.45 : 0.05);
       return res;
     }
   }
@@ -181,13 +195,20 @@ export function naturalAngle(ballU, ballY) {
 }
 
 // Suitability of chosen direction thetaS for this ball (0..1)
-export function suitability(thetaS, ballU, ballY, action) {
+export function suitability(thetaS, ballU, ballY, action, info) {
+  if (action === 'sweep') {
+    // best to a full-ish ball from a slow bowler; anything quick or short is a gamble
+    const len = info ? info.len : 4, kmh = info ? info.kmh : 90;
+    let v = 1 - Math.max(0, len - 5.2) * 0.22 - Math.max(0, kmh - 95) * 0.011;
+    if (thetaS > 0.4) v -= 0.18;                         // reverse
+    if (Math.abs(ballU) > 0.55) v -= (Math.abs(ballU) - 0.55) * 0.9;
+    return clamp(v, 0.12, 1);
+  }
   const tn = naturalAngle(ballU, ballY);
   let m = Math.abs(thetaS - tn);
   // straight-bat shots are reasonably safe to straight balls
   if (Math.abs(ballU) < 0.2 && Math.abs(thetaS) < 0.45 && ballY < 0.95) m = Math.min(m, 0.3);
   if (action === 'defend') m *= 0.4;
-  // playing across the line to full straight balls is dangerous
   return clamp(1 - Math.max(0, m - 0.45) / 1.6, 0.15, 1);
 }
 
@@ -219,6 +240,9 @@ export function resolveContact(o) {
   else if (o.action === 'drive') {
     speed = 15 + 20 * q + (pow - 0.75) * 9 + ballSpeed * 0.12;
     up = -0.07 + (1 - q) * (1 - q) * rnd(0, 0.55) + (Math.random() < 0.06 ? 0.08 : 0);
+  } else if (o.action === 'sweep') {
+    speed = 13 + 15 * q + (pow - 0.75) * 8 + ballSpeed * 0.1;
+    up = Math.abs(o.theta) > 2.5 ? 0.62 + rnd(-0.1, 0.12) : 0.02 + (1 - q) * rnd(0, 0.6) + (Math.random() < 0.12 ? 0.35 : 0);
   } else {
     speed = 17 + 23 * q + (pow - 0.75) * 12 + ballSpeed * 0.08;
     up = 0.4 + (1 - q) * rnd(0.15, 0.75);
@@ -353,10 +377,10 @@ export function planRuns(field, opts) {
   for (let n = 1; n <= 4; n++) {
     const tArr = Math.min(arrive(0), arrive(1));
     const slack = tArr - cum[n];
-    if (slack > 0.3) runs = n;
-    else if (slack > -0.25 && Math.random() < opts.aggression * 0.35 && n <= 3) {
+    if (slack > 0.22) runs = n;
+    else if (slack > -0.25 && Math.random() < opts.aggression * 0.16 && n <= 3) {
       // risky run
-      const out = slack + gauss() * 0.25 < 0;
+      const out = slack + gauss() * 0.2 < -0.06;
       if (out) return { runs: n - 1, runOut: true, tOut: tArr, cum, pick, throwSpeed, endIdx: arrive(0) < arrive(1) ? 0 : 1 };
       runs = n; break;
     } else break;
@@ -376,37 +400,63 @@ const POS = {
   cowCorner: [-46, -50], shortLeg: [-3.2, -2], sillyPoint: [3, -2.5], legSlip: [-1.8, 12], deepFine: [-36, 48], sweeper: [56, -40],
   legGully: [-6, 9], fly: [-30, 40],
 };
+// Every limited-overs set respects the ring: 2 out in the powerplay, 4 (ODI) or 5 later.
 const FIELDS = {
   T20: {
-    pace: ['slip1', 'point', 'cover', 'midOff', 'midOn', 'midWicket', 'deepSquare', 'fineLeg', 'thirdMan'],
-    spin: ['point', 'cover', 'midOff', 'midOn', 'midWicket', 'deepMid', 'longOn', 'longOff', 'deepSquare'],
-    death: ['point', 'extraCover', 'deepCover', 'longOff', 'longOn', 'deepMid', 'deepSquare', 'fineLeg', 'thirdMan'],
+    pp: { pace: ['slip1', 'point', 'cover', 'midOff', 'midOn', 'midWicket', 'squareLeg', 'fineLeg', 'thirdMan'], spin: ['slip1', 'point', 'cover', 'midOff', 'midOn', 'midWicket', 'shortFine', 'deepSquare', 'longOn'] },
+    mid: { pace: ['point', 'cover', 'midOff', 'midOn', 'deepMid', 'deepSquare', 'fineLeg', 'thirdMan', 'deepCover'], spin: ['point', 'cover', 'midWicket', 'shortFine', 'deepMid', 'longOn', 'longOff', 'deepSquare', 'deepCover'] },
+    death: { pace: ['backPoint', 'cover', 'midWicket', 'shortFine', 'deepCover', 'longOff', 'longOn', 'deepMid', 'deepSquare'], spin: ['point', 'cover', 'midWicket', 'shortFine', 'deepMid', 'longOn', 'longOff', 'deepSquare', 'deepCover'] },
   },
   ODI: {
-    pace: ['slip1', 'slip2', 'gully', 'point', 'cover', 'midOff', 'midOn', 'squareLeg', 'fineLeg'],
-    spin: ['slip1', 'point', 'cover', 'midOff', 'midOn', 'midWicket', 'deepMid', 'longOn', 'deepPoint'],
-    death: ['point', 'cover', 'longOff', 'longOn', 'deepMid', 'deepSquare', 'deepCover', 'fineLeg', 'thirdMan'],
+    pp: { pace: ['slip1', 'slip2', 'point', 'cover', 'midOff', 'midOn', 'midWicket', 'fineLeg', 'thirdMan'], spin: ['slip1', 'point', 'cover', 'extraCover', 'midOff', 'midOn', 'midWicket', 'deepSquare', 'longOn'] },
+    mid: { pace: ['slip1', 'point', 'cover', 'midOff', 'midOn', 'midWicket', 'thirdMan', 'fineLeg', 'deepSquare'], spin: ['slip1', 'point', 'cover', 'midOff', 'midWicket', 'deepMid', 'longOn', 'deepPoint', 'deepSquare'] },
+    death: { pace: ['backPoint', 'cover', 'midWicket', 'shortFine', 'deepCover', 'longOff', 'longOn', 'deepMid', 'deepSquare'], spin: ['point', 'cover', 'midWicket', 'shortFine', 'deepMid', 'longOn', 'longOff', 'deepSquare', 'deepCover'] },
   },
   TEST: {
     pace: ['slip1', 'slip2', 'slip3', 'gully', 'point', 'cover', 'midOff', 'midOn', 'fineLeg'],
     spin: ['slip1', 'shortLeg', 'sillyPoint', 'point', 'cover', 'midOff', 'midOn', 'midWicket', 'deepSquare'],
-    death: ['slip1', 'gully', 'point', 'cover', 'midOff', 'midOn', 'squareLeg', 'fineLeg', 'thirdMan'],
+    balPace: ['slip1', 'slip2', 'gully', 'point', 'cover', 'midOff', 'midOn', 'squareLeg', 'fineLeg'],
+    balSpin: ['slip1', 'shortLeg', 'point', 'cover', 'midOff', 'midOn', 'midWicket', 'deepSquare', 'longOn'],
+    defPace: ['point', 'cover', 'midWicket', 'deepCover', 'longOff', 'longOn', 'deepSquare', 'fineLeg', 'thirdMan'],
+    defSpin: ['shortFine', 'point', 'cover', 'midWicket', 'longOff', 'longOn', 'deepMid', 'deepSquare', 'deepPoint'],
   },
 };
+// Attacking / defensive variants for limited overs, by how many may stand outside the ring
+const LO_ATT = {
+  pace: { 2: ['slip1', 'slip2', 'gully', 'point', 'cover', 'midOff', 'midOn', 'midWicket', 'fineLeg'] },
+  spin: { 2: ['slip1', 'shortLeg', 'point', 'cover', 'midOff', 'midOn', 'midWicket', 'shortFine', 'deepSquare'] },
+};
+const LO_DEF = {
+  pace: { 2: ['point', 'cover', 'extraCover', 'midOff', 'midOn', 'midWicket', 'shortFine', 'deepSquare', 'thirdMan'], 4: ['point', 'cover', 'midWicket', 'midOff', 'midOn', 'deepSquare', 'deepCover', 'fineLeg', 'thirdMan'], 5: ['point', 'cover', 'midWicket', 'shortFine', 'deepCover', 'longOff', 'longOn', 'deepMid', 'deepSquare'] },
+  spin: { 2: ['point', 'cover', 'extraCover', 'midOff', 'midOn', 'midWicket', 'shortFine', 'deepSquare', 'longOn'], 4: ['point', 'cover', 'midWicket', 'shortFine', 'midOff', 'longOn', 'deepMid', 'deepCover', 'deepSquare'], 5: ['point', 'cover', 'midWicket', 'shortFine', 'deepCover', 'longOff', 'longOn', 'deepMid', 'deepSquare'] },
+};
+// Is a point outside the 30-yard ring (two semicircles joined by straight lines)?
+export function outsideRing(x, z) { const cz = clamp(z, -PITCH, 0); return Math.hypot(x, z - cz) > 27.43; }
+export function countOutside(pos) { return pos.filter(p => outsideRing(p.x, p.z)).length; }
+// Nearest standard name for any spot on the field (u off-positive)
+export function nearestPos(u, z) {
+  let best = '', d = 1e9;
+  for (const [n, p] of Object.entries(POS)) { const e = Math.hypot(p[0] - u, p[1] - z); if (e < d) { d = e; best = n; } }
+  return best;
+}
 export const FIELD_PRESETS = ['Attacking', 'Balanced', 'Defensive'];
 
-export function fieldPositions(format, spin, phase, offSign, preset) {
-  const F = FIELDS[format];
-  let key = spin ? 'spin' : 'pace';
-  if (preset === 'Defensive' || phase === 'death') key = format === 'TEST' && !spin ? 'death' : (spin ? 'spin' : 'death');
-  if (preset === 'Defensive' && spin) key = 'spin';
-  let names = F[key].slice();
-  if (preset === 'Attacking' && !spin) names = FIELDS.TEST.pace.slice();
-  if (preset === 'Attacking' && spin) names = FIELDS.TEST.spin.slice();
-  if (preset === 'Defensive' && spin) names = ['point', 'deepCover', 'longOff', 'longOn', 'deepMid', 'deepSquare', 'midWicket', 'cover', 'fineLeg'];
+// limit: { key, max } from conditions.fieldLimit. custom: [[u, z] x 9] overrides the preset when legal.
+export function fieldPositions(format, spin, limit, offSign, preset, custom) {
+  const kind = spin ? 'spin' : 'pace', K = spin ? 'Spin' : 'Pace';
+  if (custom) {
+    const pos = custom.map(([u, z]) => ({ name: nearestPos(u, z), x: u * offSign, z }));
+    if (countOutside(pos) <= limit.max) return pos;
+  }
+  let names;
+  if (format === 'TEST') names = preset === 'Attacking' ? FIELDS.TEST[kind] : preset === 'Defensive' ? FIELDS.TEST['def' + K] : FIELDS.TEST['bal' + K];
+  else {
+    const set = FIELDS[format][limit.key] || FIELDS[format].mid;
+    names = preset === 'Attacking' ? LO_ATT[kind][2] : preset === 'Defensive' ? (LO_DEF[kind][limit.max] || LO_DEF[kind][5]) : set[kind];
+  }
   return names.map(n => ({ name: n, x: POS[n][0] * offSign, z: POS[n][1] }));
 }
 
 export function posLabel(name) {
-  return name.replace(/([A-Z])/g, ' $1').replace(/^./, c => c.toUpperCase()).replace('1', '').replace('2', '').replace('3', '');
+  return name.replace(/([A-Z])/g, ' $1').toLowerCase().replace(/^./, c => c.toUpperCase()).replace(/[123]/, '');
 }

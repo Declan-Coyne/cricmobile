@@ -154,6 +154,17 @@ function pickXI(ps, slot, cat) {
   return xi.sort((a, b) => a.slot[slot] - b.slot[slot] || b.batSkill - a.batSkill);
 }
 
+// Extra columns that do not live on the saved players: looked up by name, so older saves get them too.
+let EXTRA = null;
+export function csvExtra(name) {
+  if (!EXTRA) {
+    EXTRA = new Map(); const L = CSV.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim()), H = splitCSV(L[0]), at = k => H.indexOf(k);
+    const F = at('First name'), S = at('Last name'), sk = at('Skin colour'), hr = at('Hair colour'), cm = at('Height (cm)'), pt = at('Potential');
+    for (const l of L.slice(1)) { const f = splitCSV(l), n = (f[F] + ' ' + f[S]).trim(); if (!EXTRA.has(n)) EXTRA.set(n, { skin: f[sk], hair: HAIR[f[hr]], cm: +f[cm] || 0, pot: +f[pt] || 0 }); }
+  }
+  return EXTRA.get(name) || null;
+}
+
 export function buildDefaultTeams() {
   const lines = CSV.replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim());
   const H = splitCSV(lines[0]);

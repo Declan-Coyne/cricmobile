@@ -3,6 +3,8 @@
 Offline 3D cricket for iPhone (portrait). T20 / ODI / Test / Practice nets, plus series & tournaments:
 Test / ODI / T20I bilateral series, ODI World Cup, T20 World Cup, IPL, Big Bash, PSL, SA20, CPL, BPL and LPL.
 35 national teams and 51 league teams, built from `../MalePlayers.csv`.
+Also: Manager career (16 clubs, transfers, auction, training, finances), a player career, challenges, records,
+reviews, replays, manual running and catching, field editor, pitch and weather conditions, and Super Overs.
 
 ## Install on iPhone (works offline after first load)
 1. Host the `dist/` folder anywhere static (e.g. drag the folder onto https://app.netlify.com/drop, or GitHub Pages).

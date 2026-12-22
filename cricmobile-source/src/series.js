@@ -1,6 +1,6 @@
 // Series & tournaments: fixtures, standings, knockouts. Pure JSON-serialisable data, saved by main.js.
 import * as R from './rules.js';
-import { simulateMatch } from './ai.js';
+import { runSim, randomPitch, randomWeather } from './modes.js';
 import { defaultXI, defaultKeeper } from './data.js';
 
 // Knockout refs: 'A1' = group A winner of the previous stage, 'W:<fixture>' / 'L:<fixture>' = winner / loser of a knockout fixture.
@@ -121,18 +121,19 @@ export function advance(s, teams) {
 export function makeMatch(s, f, teams) {
   const A = teams[f.a], B = teams[f.b];
   const xiA = defaultXI(A, s.format), xiB = defaultXI(B, s.format);
-  const m = R.newMatch({ format: s.format, overs: s.overs, teamA: f.a, teamB: f.b, xiA, xiB, keeperA: defaultKeeper(A, xiA, s.format), keeperB: defaultKeeper(B, xiB, s.format), userTeam: -1 }, teams);
+  const m = R.newMatch({ format: s.format, overs: s.overs, teamA: f.a, teamB: f.b, xiA, xiB, keeperA: defaultKeeper(A, xiA, s.format), keeperB: defaultKeeper(B, xiB, s.format), userTeam: -1, pitch: f.pitch || randomPitch(), weather: f.weather || randomWeather() }, teams);
   R.startInnings(m, Math.random() < 0.5 ? 0 : 1);
   return m;
 }
-export function simFixture(s, f, teams) { const m = makeMatch(s, f, teams); simulateMatch(m, teams); return m; }
+export function simFixture(s, f, teams) { const m = makeMatch(s, f, teams); return runSim(m, teams); }
 
 export function record(s, f, m, teams) {
   if (f.done) return;
   const r = m.result;
   let w = r && r.winner >= 0 ? m.teamIds[r.winner] : null;
   let text = R.resultText(m, teams) || 'No result';
-  // shortcut: knockout ties go to a coin-flip "Super Over" instead of a played one.
+  if (!w && m.superOver) { w = m.superOver; text += ` · ${teams[w].short} win the Super Over`; }
+  // shortcut: simulated knockout ties go to a coin-flip "Super Over" instead of a played one.
   if (!w && f.ko) { w = Math.random() < 0.5 ? f.a : f.b; text += ` · ${teams[w].short} win the Super Over`; }
   const side = id => {
     let runs = 0, balls = 0;
