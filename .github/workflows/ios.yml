@@ -46,6 +46,7 @@ jobs:
           name: CricMobile-ipa
           path: cricmobile-source/ios/App/CricMobile.ipa
       - name: Publish in-app update
+        if: github.ref == 'refs/heads/main' # other branches only build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

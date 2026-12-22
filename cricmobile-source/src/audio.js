@@ -1,6 +1,7 @@
 // Synthesised sound effects (no audio files, fully offline)
+import { Capacitor, registerPlugin } from '@capacitor/core';
 const CROWD = 0.035; // ambient crowd level
-export class Audio {
+class Audio {
   constructor() { this.ctx = null; this.on = true; this.crowd = false; this.crowdGain = null; }
   init() {
     if (this.ctx) { this.wake(); return; }
@@ -8,6 +9,9 @@ export class Audio {
     try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch (e) { } // mix with the user's music and stay out of Now Playing; follows the silent switch
     this.ctx = new AC();
     this.master = this.ctx.createGain(); this.master.gain.value = this.on ? 0.9 : 0; this.master.connect(this.ctx.destination);
+    this.noise(); this.ambience();
+  }
+  noise() {
     // noise buffer
     const len = this.ctx.sampleRate * 6; // long buffer so the crowd loop isn't audible
     const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate); const d = buf.getChannelData(0);
@@ -16,12 +20,14 @@ export class Audio {
     const wb = this.ctx.createBuffer(1, len, this.ctx.sampleRate); const wd = wb.getChannelData(0);
     for (let i = 0; i < len; i++) wd[i] = Math.random() * 2 - 1;
     this.white = wb;
+  }
+  ambience(rate = 0.07) {
     // crowd ambience loop
     const src = this.ctx.createBufferSource(); src.buffer = this.brown; src.loop = true;
     // soft low murmur (lowpass, quiet) with a slow swell instead of a constant hiss
     const lp = this.ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 520; lp.Q.value = 0.3;
     this.crowdGain = this.ctx.createGain(); this.crowdGain.gain.value = this.crowd ? CROWD : 0;
-    const lfo = this.ctx.createOscillator(); lfo.frequency.value = 0.07; const lfoG = this.ctx.createGain(); lfoG.gain.value = CROWD * 0.35;
+    const lfo = this.ctx.createOscillator(); lfo.frequency.value = rate; const lfoG = this.ctx.createGain(); lfoG.gain.value = CROWD * 0.35;
     lfo.connect(lfoG); this.swell = lfoG;
     src.connect(lp); lp.connect(this.crowdGain); lfoG.connect(this.crowdGain.gain); this.crowdGain.connect(this.master); src.start(); lfo.start();
   }
@@ -71,3 +77,63 @@ export class Audio {
   }
   appeal() { if (!this.crowd) return; this._noise(0.8, 500, 0.6, 0.12, 'lowpass', this.brown); }
 }
+
+// ----- iPhone app: same synth, rendered to WAVs and played by the native plugin in game-audio/ -----
+// Web audio can mix with music or ignore the silent switch, not both; the native player does both.
+const RATE = 44100, CROWD_LOOP = 12; // loop is a whole number of 6 s noise buffers and one swell, so it repeats cleanly
+const LENGTH = { bat: 0.2, edge: 0.15, bounce: 0.15, pad: 0.2, stumps: 0.3, gloves: 0.15, click: 0.12, groan: 1.6, appeal: 0.9 };
+function wav(samples, rate) { // 16-bit mono, as base64
+  const n = samples.length, b = new Uint8Array(44 + n * 2), v = new DataView(b.buffer);
+  const tag = (o, t) => { for (let i = 0; i < 4; i++) b[o + i] = t.charCodeAt(i); };
+  tag(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); tag(8, 'WAVE'); tag(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); tag(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+  let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192));
+  return btoa(s);
+}
+class NativeAudio {
+  constructor(plugin) { this.plugin = plugin; this.on = true; this.crowd = false; this.started = false; this.loaded = {}; }
+  init() {
+    if (this.started) return; this.started = true;
+    for (const k of ['click', 'bounce', 'edge', 'pad', 'gloves', 'stumps', 'groan', 'appeal']) this._load(k);
+    for (let q = 0; q <= 4; q++) this._load('bat', [q / 4]);
+    this._loop();
+  }
+  wake() { } // the plugin pauses and resumes itself with the app
+  sleep() { }
+  setOn(v) { this.on = v; this._loop(); }
+  setCrowd(v) { this.crowd = v; this._loop(); }
+  async _render(secs, rate, fn) {
+    const s = new Audio(); s.crowd = true;
+    s.ctx = new OfflineAudioContext(1, Math.round(secs * rate), rate);
+    s.master = s.ctx.createGain(); s.master.gain.value = 0.9; s.master.connect(s.ctx.destination);
+    if (this.brown) { s.brown = this.brown; s.white = this.white; } else { s.noise(); this.brown = s.brown; this.white = s.white; }
+    fn(s);
+    return (await s.ctx.startRendering()).getChannelData(0);
+  }
+  _load(name, args = []) {
+    const id = [name, ...args].join('_');
+    return this.loaded[id] || (this.loaded[id] = this._render(LENGTH[name] || (args[1] || 2.5) + 0.1, RATE, s => s[name](...args))
+      .then(d => this.plugin.load({ id, data: wav(d, RATE), voices: name === 'roar' ? 2 : 3 })).then(() => id)
+      .catch(e => { console.warn('sound failed', id, e); delete this.loaded[id]; }));
+  }
+  async _play(name, args) { if (!this.on) return; const id = await this._load(name, args); if (id && this.on) this.plugin.play({ id }).catch(() => { }); }
+  async _loop() {
+    if (!this.started) return;
+    if (this.on && this.crowd && !this.crowdLoad) {
+      const rate = 22050;
+      this.crowdLoad = this._render(CROWD_LOOP + 6, rate, s => s.ambience(1 / CROWD_LOOP)) // skip the first 6 s while the filter settles
+        .then(d => this.plugin.load({ id: 'crowd', data: wav(d.subarray(6 * rate), rate) })).catch(e => { console.warn('crowd failed', e); this.crowdLoad = null; });
+    }
+    await this.crowdLoad;
+    this.plugin.loop(this.on && this.crowd ? { id: 'crowd' } : {}).catch(() => { });
+  }
+  bat(q = 1) { this._play('bat', [Math.max(0, Math.min(4, Math.round(q * 4))) / 4]); }
+  roar(level = 1, dur = 2.5) { if (this.crowd) this._play('roar', [level, dur]); }
+  groan() { if (this.crowd) this._play('groan'); }
+  appeal() { if (this.crowd) this._play('appeal'); }
+}
+for (const k of ['edge', 'bounce', 'pad', 'stumps', 'gloves', 'click']) NativeAudio.prototype[k] = function () { this._play(k); };
+
+// App installs from before the plugin existed still use web audio
+export const createAudio = () => Capacitor.isPluginAvailable('GameAudio') ? new NativeAudio(registerPlugin('GameAudio')) : new Audio();
