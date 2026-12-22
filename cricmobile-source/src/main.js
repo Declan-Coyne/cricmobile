@@ -66,7 +66,7 @@ class App {
     this.ui.mainMenu();
     this.last = performance.now();
     this.renderer.setAnimationLoop(() => this.frame());
-    document.addEventListener('visibilitychange', () => { if (document.hidden) this.saveMatch(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) { this.audio.sleep(); this.saveMatch(); } else this.audio.wake(); });
     const unlock = () => { this.audio.init(); };
     // iOS only lets audio start on touchend/click, not pointerdown
     for (const ev of ['pointerdown', 'touchend', 'click']) window.addEventListener(ev, unlock, { passive: true });

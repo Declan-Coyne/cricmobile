@@ -3,9 +3,9 @@ const CROWD = 0.035; // ambient crowd level
 export class Audio {
   constructor() { this.ctx = null; this.on = true; this.crowd = false; this.crowdGain = null; }
   init() {
-    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
+    if (this.ctx) { this.wake(); return; }
     const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
-    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { } // play even with the iPhone silent switch on
+    try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch (e) { } // mix with the user's music and stay out of Now Playing; follows the silent switch
     this.ctx = new AC();
     this.master = this.ctx.createGain(); this.master.gain.value = this.on ? 0.9 : 0; this.master.connect(this.ctx.destination);
     // noise buffer
@@ -25,6 +25,9 @@ export class Audio {
     lfo.connect(lfoG); this.swell = lfoG;
     src.connect(lp); lp.connect(this.crowdGain); lfoG.connect(this.crowdGain.gain); this.crowdGain.connect(this.master); src.start(); lfo.start();
   }
+  // iOS also reports 'interrupted' (calls, Siri), so resume from anything that isn't running
+  wake() { if (this.ctx && this.ctx.state !== 'running' && !document.hidden) this.ctx.resume().catch(() => { }); }
+  sleep() { if (this.ctx) this.ctx.suspend().catch(() => { }); }
   setCrowd(v) { this.crowd = v; if (this.crowdGain) { this.crowdGain.gain.value = v ? CROWD : 0; this.swell.gain.value = v ? CROWD * 0.35 : 0; } }
   setOn(v) { this.on = v; if (this.master) this.master.gain.value = v ? 0.9 : 0; }
   _noise(dur, freq, q, gain, type = 'bandpass', buf) {
