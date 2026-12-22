@@ -96,7 +96,7 @@ export class UI {
       h('p', {}, 'Timing comes first, but the shot has to suit the ball. Cut and pull short balls, drive full ones, play straight to straight ones. Sweep slow, full spin. Sweep almost straight up for a ramp. Do not swipe at all to leave the ball.'),
       h('p', {}, 'New batters are nervous and have a smaller timing window. The bar under the name shows confidence growing.'),
       h('h3', {}, 'Running'),
-      h('p', {}, 'After you hit it, tap RUN for each run and tap it again mid-run to call another. BACK sends the batters back if they are not too far down. You can be run out. Settings has automatic running if you prefer.'),
+      h('p', {}, 'After you hit it, tap RUN for each run and tap it again mid-run to call another. BACK sends the batters back if they are not too far down. The panel shows both batters crossing (gold is the one who hit it) and the throw coming in, with the danger end in red. DIVE lights up near the crease and gets you home quicker, but go too early and you fall short, and you cannot run again until the batter is up. You can be run out. Settings has automatic running if you prefer.'),
       h('h3', {}, 'Bowling'),
       h('p', {}, 'Choose a delivery, drag on the pitch to aim, press BOWL, then tap when the needle is in the green. The far-right red is a no-ball. Tired bowlers lose pace and accuracy, so watch the bar next to their name.'),
       h('p', {}, 'Tap Field for presets or to place your own. In limited overs only 2 fielders may be outside the ring in the powerplay, then 4 (ODI) or 5.'),
@@ -479,7 +479,7 @@ export class UI {
         h('div', { class: 'sb-over', id: 'sb-over' })),
       h('div', { id: 'banner' }), h('div', { id: 'timing' }), h('div', { id: 'speed' }),
       h('div', { id: 'meter' }, h('div', { class: 'm-bar' }, h('div', { class: 'm-z z1' }), h('div', { class: 'm-z z2' }), h('div', { class: 'm-z z3' }), h('div', { class: 'm-z z2' }), h('div', { class: 'm-z z1' }), h('div', { class: 'm-z z0' }), h('div', { class: 'm-needle', id: 'm-needle' })), h('div', { class: 'm-label' }, 'TAP IN THE GREEN')),
-      h('div', { id: 'com' }), h('div', { id: 'shot' }), h('div', { id: 'rtag' }), h('div', { id: 'mile' }), h('div', { id: 'drs' }), h('div', { id: 'ring' }, h('i', {}), h('b', {})), h('div', { id: 'live' }),
+      h('div', { id: 'com' }), h('div', { id: 'shot' }), h('div', { id: 'rtag' }), h('div', { id: 'mile' }), h('div', { id: 'drs' }), h('div', { id: 'ring' }, h('i', {}), h('b', {})), h('div', { id: 'runp' }), h('div', { id: 'live' }),
       h('div', { id: 'controls' }));
     this.root.append(this.hud);
     this.showHUD(false);

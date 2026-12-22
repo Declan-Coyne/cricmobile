@@ -166,8 +166,20 @@ export function installHub(UI, h) {
     liveUI(kind, n) {
       const e = $('#live'); if (!e || (!kind && !e.dataset.k)) return; e.innerHTML = ''; e.dataset.k = kind || ''; if (!kind) { this.catchRing(null); return; }
       const b = (l, c, f) => h('button', { class: 'live-b ' + c, onpointerdown: ev => { ev.stopPropagation(); ev.preventDefault(); f(); } }, l), g = this.game;
-      if (kind === 'run') { $('#controls').innerHTML = ''; e.append(b('BACK', 'no', () => g.callBack()), b('RUN', 'go', () => g.callRun())); }
+      if (kind === 'run') { $('#controls').innerHTML = ''; e.append(b('BACK', 'no', () => g.callBack()), b('RUN', 'go', () => g.callRun()), b('DIVE', 'dive off', () => g.callDive())); }
       if (kind === 'review') { $('#controls').innerHTML = ''; e.append(b(`REVIEW (${n} left)`, 'rev', () => g.startReview())); }
+    },
+    // the two batters crossing, runs completed, and the throw coming in
+    runPanel(v) {
+      const e = $('#runp'); if (!e) return; if (!v) { if (e.className) e.className = ''; return; }
+      if (!e.firstChild) e.append(h('div', { class: 'rp-h' }, h('b', {}), h('span', {})), h('div', { class: 'rp-t' }, h('i', { class: 'rp-e' }), h('i', { class: 'rp-e r' }), h('i', { class: 'rp-d n' }), h('i', { class: 'rp-d s' })), h('div', { class: 'rp-l' }, h('span', {}, 'Batting end'), h('span', {}, 'Bowling end')), h('div', { class: 'rp-b' }, h('span', {}, 'Throw'), h('div', {}, h('i', {}))));
+      const q = s => e.querySelector(s), set = (el, t) => { if (el.textContent !== t) el.textContent = t; };
+      const txt = v.out ? 'RUN OUT' : v.dive ? 'Diving!' : v.back ? 'Going back' : v.going ? `Running ${v.n + 1}${['st', 'nd', 'rd'][v.n] || 'th'}${v.queue ? ', then again' : ''}` : v.dead ? 'Safe' : v.thrown ? 'Throw coming in' : v.n ? 'Safe, run again?' : 'Run?';
+      e.className = 'show' + (v.out ? ' out' : '') + (v.going || v.dive ? ' go' : ''); set(q('.rp-h b'), `${v.n} run${v.n === 1 ? '' : 's'}`); set(q('.rp-h span'), txt);
+      const x = v.swap ? 1 - v.p : v.p; q('.rp-d.s').style.left = x * 100 + '%'; q('.rp-d.n').style.left = (1 - x) * 100 + '%';
+      const E = e.querySelectorAll('.rp-e'); E[0].classList.toggle('hot', v.end === 0); E[1].classList.toggle('hot', v.end === 1);
+      q('.rp-b').style.opacity = v.thrown ? 1 : 0.35; q('.rp-b i').style.width = v.ball * 100 + '%';
+      const d = $('#live .dive'); if (d) d.classList.toggle('off', !this.game.canDive());
     },
     catchRing(k, pos, cam) {
       const e = $('#ring'); if (!e) return; if (k == null) { e.style.display = 'none'; return; }

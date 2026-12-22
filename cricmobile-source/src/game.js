@@ -14,6 +14,7 @@ import { stepSim } from './modes.js';
 
 const { PITCH, BALL_R } = P;
 const BOWL_CAM = { pos: new THREE.Vector3(0, 3.6, -30), look: new THREE.Vector3(0, 0.7, -2.2), fov: 27 };
+const DIVE_FROM = 0.4, DIVE_LEN = 0.2, DIVE_DOWN = 0.9; // when a dive may start and how far it carries (share of a run), then seconds to get up
 const SWING_T = 0.13; // time from swipe to bat arriving
 const TIMING_MUL = { easy: 1.5, normal: 0.94, hard: 0.8, legend: 0.68 };
 const AI_BOWL_ERR = { easy: 0.65, normal: 0.38, hard: 0.22, legend: 0.12 };
@@ -219,7 +220,7 @@ export class Game {
     const teams = this.getTeams();
     this.stadium.resetStumps();
     this.ball = null; this.hit = null; this.field = null; this.runPlan = null; this.shot = null; this.outcome = null;
-    this.mr = null; this.qte = null; this.rv = null; this.reviewed = false; this.lastShot = null; this.dropped = false; this.leftAlone = false; this.ui.liveUI(null); this.endReview();
+    this.mr = null; this.qte = null; this.rv = null; this.reviewed = false; this.lastShot = null; this.dropped = false; this.leftAlone = false; this.ui.liveUI(null); this.ui.runPanel(null); this.endReview();
     this.swipe = null; this.meter = null; this.events = []; this.resolved = false; this.speedMul = 1;
     this.ballMesh.visible = false; this.ballShadow.visible = false; this.trail.visible = false; this.pitchMark.visible = false;
     this.striker = this.player(inn.striker); this.nonStriker = this.player(inn.nonStriker); this.bowler = this.player(inn.curBowler);
@@ -709,6 +710,7 @@ export class Game {
     this.animateFielders(T);
     // runners
     this.animateRunners(T);
+    if (this.userRole() === 'bat') this.ui.runPanel(this.liveEnd == null && f.kind !== 'catch' && f.kind !== 'playedOn' && f.kind !== 'boundary' ? this.runView(T) : null);
     // completion
     if (this.liveEnd == null) {
       let end = null;
@@ -717,7 +719,7 @@ export class Game {
       } else if (f.kind === 'catch') { if (T >= f.t && !(this.qte && this.qte.state === 'wait')) { end = Math.max(T, f.t) + 1.9; this.rec.mark('key'); this.rec.mark('at', [f.p.x, f.p.z]); this.ui.liveUI(null); } }
       else if (f.kind === 'playedOn') { if (T >= 0.35) { end = 2.4; this.rec.mark('key'); } }
       else if (this.mr) {
-        const r = this.mr; if (r.out) end = T + 1.7; else if (r.dead && !r.going) end = T + 0.7;
+        const r = this.mr; if (r.out) end = T + 1.7; else if (r.dead && !r.going) end = T + Math.max(0.7, (r.down || 0) + 0.15);
         if (end != null) this.ui.liveUI(null);
       } else {
         const rp = this.runPlan;
@@ -754,18 +756,36 @@ export class Game {
   // ---- running between the wickets ----
   callRun() {
     const r = this.mr; if (!r || r.out || this.phase !== 'live') return;
+    if (r.dive) return;
     if (r.going) { if (r.dir < 0) r.dir = 1; else r.queue = true; return; }
     if (r.dead || this.liveEnd != null) return;
+    if (r.down > 0) { r.queue = true; return; } // still getting up
     r.going = true; r.p = 0; r.dir = 1; r.queue = false; this.audio.click();
   }
-  callBack() { const r = this.mr; if (r && r.going) { if (r.p < 0.62) r.dir = -1; r.queue = false; this.audio.click(); } }
+  callBack() { const r = this.mr; if (r && r.going && !r.dive) { if (r.p < 0.62) r.dir = -1; r.queue = false; this.audio.click(); } }
+  runLeft() { const r = this.mr; return r.dir > 0 ? 1 - r.p : r.p; }
+  canDive() { const r = this.mr; return !!(r && r.going && !r.dive && !r.out && this.runLeft() <= DIVE_FROM); }
+  // Quicker over the last few metres, but there is no second run until the batter is up, and going too early falls short
+  callDive() {
+    if (!this.canDive() || this.phase !== 'live') return; const r = this.mr, f = this.field; r.queue = false;
+    const stop = f.kind === 'stop' || f.kind === 'drop', E = !stop ? null : r.thrown ? this.runPlan.endIdx : Math.hypot(f.p.x, f.p.z) < Math.hypot(f.p.x, f.p.z + PITCH) ? 0 : 1;
+    const strikerTo = (r.dir > 0 ? r.n + 1 : r.n) % 2; // the batter running to the danger end is the one who dives
+    r.dive = { t: 0, from: this.runLeft() }; r.diver = E == null || strikerTo === E; this.audio.click();
+  }
   updateManualRun(dt, T) {
     const r = this.mr, f = this.field;
     if (r.out) return;
     if (r.going) {
-      r.p += dt / r.dur * r.dir;
+      let v = 1; if (r.dive) { r.dive.t += dt; v = r.dive.from - this.runLeft() < DIVE_LEN ? 1.6 : 0.35; }
+      r.p += dt / r.dur * r.dir * v;
+      if (r.dive && (r.p >= 1 || r.p <= 0)) {
+        r.down = DIVE_DOWN; r.dive = null;
+        if (r.thrown && !r.dead && this.throwArrive() - T < 0.3) { this.ui.timing('JUST IN!', 'good'); this.stadium.cheer = Math.max(this.stadium.cheer || 0, 0.5); }
+      }
       if (r.p >= 1) { r.n++; r.p = 0; r.going = false; if (r.queue && !r.dead) { r.going = true; r.queue = false; r.dur = 2.35 - this.runSpeed * 0.5; } }
       else if (r.p <= 0) { r.p = 0; r.going = false; r.dir = 1; }
+    } else if (r.down > 0) {
+      r.down -= dt; if (r.down <= 0 && r.queue && !r.dead) { r.queue = false; r.going = true; r.p = 0; r.dir = 1; r.dur = 2.35 - this.runSpeed * 0.5; }
     }
     if (f.kind !== 'stop' && f.kind !== 'drop') return;
     const rp = this.runPlan;
@@ -786,7 +806,9 @@ export class Game {
   animateManualRun(T) {
     const r = this.mr, ends = [-1.1, -PITCH + 1.1];
     const place = (h, startEnd, x, isStriker) => {
-      const a = (startEnd + r.n) % 2, b = 1 - a;
+      const a = (startEnd + r.n) % 2, b = 1 - a, mine = isStriker === r.diver;
+      if (mine && !r.going && r.down > 0) { this.diveAt(h, x, ends[a], a, Math.min(1, r.down / 0.45)); return true; }
+      if (mine && r.dive && !(r.out && T > this.runPlan.tOut + 0.9)) { this.diveAt(h, x, ends[a] + (ends[b] - ends[a]) * r.p, r.dir > 0 ? b : a, Math.min(1, r.dive.t / 0.24)); return true; }
       if (!r.going && !r.out) { if (r.n === 0) return false; h.root.position.set(x, 0, ends[a]); h.root.rotation.set(0, a ? 0 : Math.PI, 0); h.idle(this.time); return true; }
       h.root.position.set(x, 0, ends[a] + (ends[b] - ends[a]) * r.p);
       if (r.out) { if (isStriker === this.runPlan.whoStriker) h.dejected(this.time); else h.idle(this.time); return true; }
@@ -794,6 +816,20 @@ export class Game {
     };
     if (!place(this.hStriker, 0, -0.9 * this.s, true)) this.animateBatter();
     if (!place(this.hNon, 1, 0.9 * this.s, false)) this.hNon.idle(this.time);
+  }
+
+  // lay the batter out short of z, reaching towards end e, so the bat is over the line and the boots are not
+  diveAt(h, x, z, e, k) { h.root.rotation.set(0, e ? Math.PI : 0, 0); h.root.position.set(x, 0, z + (e ? 1 : -1) * 1.5 * k); h.batDive(k); }
+  // what the running panel shows: share of the current run, and how far the throw has come
+  runView(T) {
+    const f = this.field, live = f.kind === 'stop' || f.kind === 'drop', rp = this.runPlan; let v;
+    if (this.mr) { const r = this.mr; v = { n: r.n, p: r.p, going: r.going, back: r.dir < 0, queue: r.queue, dive: !!r.dive || r.down > 0, out: !!r.out, dead: r.dead, thrown: r.thrown }; }
+    else if (rp) {
+      const N = rp.runOut ? rp.runs + 1 : rp.runs, tt = T - 0.25; let k = 0; while (k < N && tt > rp.cum[k + 1]) k++;
+      const out = rp.runOut && T >= rp.tOut, go = k < N && tt > 0 && !out; v = { n: Math.min(k, rp.runs), p: go ? P.clamp((tt - rp.cum[k]) / (rp.cum[k + 1] - rp.cum[k]), 0, 1) : 0, going: go, out, dead: T >= this.throwArrive(), thrown: T >= this.throwStart() };
+    } else return null;
+    v.swap = v.n % 2 === 1; v.end = live && v.thrown ? rp.endIdx : null;
+    v.ball = live && v.thrown ? P.clamp((T - this.throwStart()) / Math.max(0.05, this.throwArrive() - this.throwStart()), 0, 1) : 0; return v;
   }
 
   throwStart() { return this.field.t + (this.field.f && this.field.f.keeper ? 0.15 : 0.35); }
@@ -887,6 +923,7 @@ export class Game {
     }
     const nRuns = rp.runOut ? rp.runs + 1 : rp.runs;
     const startT = 0.25;
+    const close = se => nRuns > 0 && (se + nRuns) % 2 === rp.endIdx && Math.abs(this.throwArrive() - startT - rp.cum[nRuns]) < 0.4;
     const runner = (h, startEnd, xOff, isStriker) => {
       // run k goes from end (startEnd + k-1)%2 to (startEnd+k)%2
       const tt = T - startT;
@@ -895,7 +932,8 @@ export class Game {
       while (k < nRuns && tt > rp.cum[k + 1] - startT * 0) k++;
       if (k >= nRuns) {
         const endIdx = (startEnd + nRuns) % 2;
-        const outEnd = rp.runOut;
+        const outEnd = rp.runOut, up = tt - rp.cum[nRuns];
+        if (!outEnd && up < DIVE_DOWN && close(startEnd)) { this.diveAt(h, xOff, ends[endIdx], endIdx, Math.min(1, (DIVE_DOWN - up) / 0.45)); return true; }
         h.root.position.set(xOff, 0, ends[endIdx]);
         if (outEnd && isStriker === this.runOutIsStriker()) { h.root.position.z = ends[endIdx] + (endIdx === 0 ? -1.4 : 1.4); h.dejected(this.time); }
         else h.idle(this.time);
@@ -905,6 +943,7 @@ export class Game {
       const seg0 = rp.cum[k], seg1 = rp.cum[k + 1];
       const f = P.clamp((tt - seg0) / (seg1 - seg0), 0, 1);
       h.root.position.set(xOff, 0, ends[a] + (ends[b] - ends[a]) * f);
+      if (k === nRuns - 1 && f > 0.84 && !rp.runOut && close(startEnd)) { this.diveAt(h, xOff, h.root.position.z, b, (f - 0.84) / 0.16); return true; }
       h.root.rotation.set(0, b === 1 ? Math.PI : 0, 0);
       h.run(this.time * 12, 1);
       return true;
@@ -921,7 +960,7 @@ export class Game {
   }
 
   onBoundary(runs) {
-    if (this.boundaryDone) return; this.boundaryDone = true; this.rec.mark('key'); this.ui.liveUI(null);
+    if (this.boundaryDone) return; this.boundaryDone = true; this.ui.runPanel(null); this.rec.mark('key'); this.ui.liveUI(null);
     if (runs === 6 && this.stadium.night && this.settings.quality !== 'low') this.fx.show([this.getTeams()[this.teamOf(this.striker.id)].kit[0], '#ffd23f', '#ffffff'], 3);
     this.audio.roar(runs === 6 ? 1.6 : 1.2, 3); this.stadium.cheer = 1;
     this.ui.banner(runs === 6 ? 'SIX!' : 'FOUR!', runs === 6 ? 'six' : 'four');

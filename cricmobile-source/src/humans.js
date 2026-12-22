@@ -297,6 +297,15 @@ this.plant('L', 0.2 + 0.42 * kn, ANKLE, 0.06 * kn, 0.35 + 0.8 * kn); this.plant(
     this.armPose('L', -2.6, 0.2, 0); this.armPose('R', -2.6, -0.2, 0);
     this.legPose('L', 0.2, 0.3); this.legPose('R', -0.2, 0.5);
   }
+  // full-length dive for the crease, bat stretched out in front (k: 0 running, 1 flat on the turf)
+  batDive(k) {
+    this.resetJoints(); const e = k * k * (3 - 2 * k);
+    this.hips.position.y = 0.96 - 0.8 * e + Math.sin(Math.PI * k) * 0.12;
+    this.hips.rotation.x = 0.2 + 1.3 * e; this.chest.rotation.x = 0.1 - 0.16 * e; this.neck.rotation.x = -0.45 * e; this.head.rotation.x = -0.35 * e;
+    this.armPose('R', -1 - 1.85 * e, -0.1, -0.5 * (1 - e)); this.armPose('L', -1 - 1.5 * e, 0.3, -0.7 + 0.3 * e);
+    this.legPose('L', 0.15 * e, 0.12 + 0.3 * e, 0.8 * e, 0.06); this.legPose('R', 0.05 * e, 0.12, 0.8 * e, -0.06);
+    if (this.bat) this.holdBat('R', new THREE.Vector3(0, -0.6 + 0.52 * e, 1));
+  }
   umpireOut(t) {
     this.resetJoints();
     this.armPose('R', -2.9, -0.05, 0); this.armPose('L', 0, 0.1, 0);
