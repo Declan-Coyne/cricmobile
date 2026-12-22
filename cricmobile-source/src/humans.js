@@ -1,121 +1,53 @@
 // Procedural low-poly cricketers with simple IK-driven animation
 import * as THREE from 'three';
 
-const geoCache = {};
-function geo(key, make) { return geoCache[key] || (geoCache[key] = make()); }
-const matCache = {};
-function mat(color, opts = {}) {
-  const k = color + JSON.stringify(opts);
-  if (!matCache[k]) matCache[k] = new THREE.MeshStandardMaterial({ color, roughness: opts.r ?? 0.75, metalness: opts.m ?? 0, ...(opts.e ? { emissive: opts.e } : {}) });
-  return matCache[k];
-}
-const SKINS = ['#f1c9a5', '#e0ac69', '#c68642', '#8d5524', '#a8754f', '#6b4226', '#d9a37e', '#4a2f1d'];
-export function skinFor(name, teamId) {
-  let h = 0; for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  const bias = { AUS: [0, 0, 6, 1, 2], ENG: [0, 0, 6, 1, 3], NZ: [0, 0, 6, 1, 2], IRE: [0, 0, 0, 6], IND: [2, 4, 3, 1, 6], PAK: [1, 2, 4, 6, 6], SL: [3, 4, 2, 5], BAN: [2, 4, 3, 5], AFG: [6, 1, 2, 4], WI: [5, 7, 3, 5, 7], SA: [0, 5, 7, 2, 6, 3], ZIM: [5, 7, 0, 5, 7] }[teamId] || [0, 1, 2, 3, 4, 5];
-  return SKINS[bias[h % bias.length]];
-}
-
-function capsule(r, len, m) { const g = geo('cap' + r + len, () => new THREE.CapsuleGeometry(r, len, 4, 10)); const mesh = new THREE.Mesh(g, m); mesh.castShadow = true; return mesh; }
-function box(w, h, d, m) { const g = geo('box' + w + h + d, () => new THREE.BoxGeometry(w, h, d)); const mesh = new THREE.Mesh(g, m); mesh.castShadow = true; return mesh; }
-function sphere(r, m, seg = 14) { const g = geo('sph' + r + seg, () => new THREE.SphereGeometry(r, seg, seg - 4)); const mesh = new THREE.Mesh(g, m); mesh.castShadow = true; return mesh; }
+import { buildBody, buildBat, humanMaterial, Atlas, ARMX, GRIP, HEADY } from './body.js';
 
 const UP = 0.29, LO = 0.28; // arm bone lengths
-const THIGH = 0.45, SHIN = 0.45;
+const THIGH = 0.45, SHIN = 0.45, HIP_Y = 0.98, ANKLE = 0.06;
+let batMat = null;
+const _m = new THREE.Matrix4(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _x = new THREE.Vector3(), _y = new THREE.Vector3(), _z = new THREE.Vector3(), _q1 = new THREE.Quaternion();
 
 export class Human {
-  // o: { shirt, pants, skin, trim, head:'cap'|'helmet'|'hat'|'bare', capColor, pads, gloves, keeper, bat, numberTex }
+  // o: { shirt, pants, trim, capColor, skin, hair, hs, beard, seed, cm, build, name, num, team, head, pads, gloves, keeper, bat, longSleeve, umpire, shades, baggy }
   constructor(o) {
-    this.o = o;
-    const root = this.root = new THREE.Group();
-    const shirt = mat(o.shirt, { r: 0.8 }), pants = mat(o.pants, { r: 0.85 }), skin = mat(o.skin, { r: 0.6 });
-    const trim = mat(o.trim || o.shirt);
-    const shoe = mat(o.shoes || '#f2f2f2', { r: 0.5 });
-    this.hips = new THREE.Group(); this.hips.position.y = 0.98; root.add(this.hips);
-    const pelvis = capsule(0.15, 0.08, pants); pelvis.rotation.z = Math.PI / 2; pelvis.scale.set(1, 1, 0.8); this.hips.add(pelvis);
-    this.chest = new THREE.Group(); this.chest.position.y = 0.08; this.hips.add(this.chest);
-    const torso = capsule(0.165, 0.34, shirt); torso.position.y = 0.27; torso.scale.set(1.1, 1, 0.72); this.chest.add(torso);
-    const collar = box(0.18, 0.03, 0.1, trim); collar.position.set(0, 0.52, 0.06); this.chest.add(collar);
-    if (o.numberTex) {
-      const back = new THREE.Mesh(geo('numplane', () => new THREE.PlaneGeometry(0.22, 0.22)), new THREE.MeshStandardMaterial({ map: o.numberTex, transparent: true, roughness: 0.8 }));
-      back.position.set(0, 0.32, -0.125); back.rotation.y = Math.PI; this.chest.add(back); this.numPlane = back;
+    o = this.o = { seed: 3, hs: 1, beard: 0, hair: '#1b120b', build: 1, cm: 184, seedTeam: 0, ...o };
+    const root = this.root = new THREE.Group(), bone = (parent, x, y, z) => { const b = new THREE.Bone(); b.position.set(x, y, z); parent.add(b); return b; };
+    this.hips = bone(root, 0, HIP_Y, 0); this.chest = bone(this.hips, 0, 0.08, 0); this.neck = bone(this.chest, 0, 0.55, 0); this.head = bone(this.neck, 0, HEADY - 1.61, 0);
+    this.arms = {}; this.legs = {};
+    for (const s of ['L', 'R']) {
+      const sx = s === 'L' ? 1 : -1; // left = +x
+      const sh = bone(this.chest, ARMX * sx, 0.47, 0), el = bone(sh, 0, -UP, 0), hand = bone(el, 0, -LO, 0); this.arms[s] = { sh, el, hand };
+      const hp = bone(this.hips, 0.095 * sx, -0.02, 0), kn = bone(hp, 0, -THIGH, 0), ft = bone(kn, 0, -SHIN, 0); this.legs[s] = { hp, kn, ft };
     }
-    this.neck = new THREE.Group(); this.neck.position.y = 0.56; this.chest.add(this.neck);
-    const neckM = capsule(0.05, 0.06, skin); neckM.position.y = 0.03; this.neck.add(neckM);
-    this.head = new THREE.Group(); this.head.position.y = 0.1; this.neck.add(this.head);
-    const headM = sphere(0.105, skin); headM.scale.set(0.95, 1.08, 1); headM.position.y = 0.06; this.head.add(headM);
-    const hair = sphere(0.108, mat(o.hair || '#2a1c12', { r: 0.9 })); hair.scale.set(0.98, 0.6, 1.0); hair.position.set(0, 0.12, -0.01); this.head.add(hair);
-    if (o.head === 'helmet') {
-      const hm = mat(o.capColor || '#1b2a6b', { r: 0.35, m: 0.2 });
-      const shell = sphere(0.13, hm, 16); shell.scale.set(1, 0.9, 1.08); shell.position.set(0, 0.11, -0.005); this.head.add(shell);
-      const peak = box(0.2, 0.015, 0.09, hm); peak.position.set(0, 0.11, 0.12); peak.rotation.x = -0.2; this.head.add(peak);
-      const grillM = mat('#c9ccd1', { r: 0.3, m: 0.8 });
-      for (let i = 0; i < 3; i++) { const bar = box(0.2, 0.008, 0.008, grillM); bar.position.set(0, 0.02 - i * 0.035, 0.125 - i * 0.004); this.head.add(bar); }
-      const vb = box(0.008, 0.1, 0.008, grillM); vb.position.set(0, -0.01, 0.128); this.head.add(vb);
-    } else if (o.head === 'cap' || o.head === 'hat') {
-      const cm = mat(o.capColor || '#123', { r: 0.8 });
-      const crown = sphere(0.112, cm); crown.scale.set(1, 0.62, 1.04); crown.position.set(0, 0.125, 0); this.head.add(crown);
-      if (o.head === 'cap') { const peak = box(0.16, 0.012, 0.1, cm); peak.position.set(0, 0.125, 0.12); this.head.add(peak); }
-      else { const brim = new THREE.Mesh(geo('brim', () => new THREE.CylinderGeometry(0.2, 0.2, 0.012, 20)), cm); brim.position.y = 0.12; brim.castShadow = true; this.head.add(brim); }
-    }
-    // arms
-    this.arms = {};
-    for (const side of ['L', 'R']) {
-      const sx = side === 'L' ? 1 : -1;  // left = +x
-      const sh = new THREE.Group(); sh.position.set(0.215 * sx, 0.47, 0); this.chest.add(sh);
-      const ua = capsule(0.055, UP - 0.08, shirt); ua.position.y = -UP / 2; sh.add(ua);
-      const el = new THREE.Group(); el.position.y = -UP; sh.add(el);
-      const fa = capsule(0.045, LO - 0.07, o.longSleeve ? shirt : skin); fa.position.y = -LO / 2; el.add(fa);
-      const hand = new THREE.Group(); hand.position.y = -LO; el.add(hand);
-      const handM = o.gloves ? box(0.085, 0.11, 0.085, mat(o.keeper ? '#e8e8e8' : '#f5f5f5', { r: 0.6 })) : sphere(0.045, skin, 10);
-      if (o.keeper) handM.scale.set(1.6, 1.4, 1.4);
-      handM.position.y = -0.04; hand.add(handM);
-      this.arms[side] = { sh, el, hand };
-    }
-    // legs
-    this.legs = {};
-    const padM = mat('#f4f4f2', { r: 0.7 });
-    for (const side of ['L', 'R']) {
-      const sx = side === 'L' ? 1 : -1;
-      const hp = new THREE.Group(); hp.position.set(0.095 * sx, -0.02, 0); this.hips.add(hp);
-      const th = capsule(0.075, THIGH - 0.12, pants); th.position.y = -THIGH / 2; hp.add(th);
-      const kn = new THREE.Group(); kn.position.y = -THIGH; hp.add(kn);
-      const sh = capsule(0.06, SHIN - 0.1, pants); sh.position.y = -SHIN / 2; kn.add(sh);
-      if (o.pads) {
-        const pad = box(0.15, 0.5, 0.1, padM); pad.position.set(0, -0.2, 0.06); kn.add(pad);
-        const roll = box(0.15, 0.1, 0.12, padM); roll.position.set(0, 0.04, 0.07); kn.add(roll);
-      }
-      const ft = new THREE.Group(); ft.position.y = -SHIN; kn.add(ft);
-      const shoeM = box(0.1, 0.07, 0.26, shoe); shoeM.position.set(0, -0.0, 0.06); ft.add(shoeM);
-      this.legs[side] = { hp, kn, ft };
-    }
-    // bat
+    const A = this.arms, L = this.legs, bones = [this.hips, this.chest, this.neck, this.head, A.L.sh, A.L.el, A.L.hand, A.R.sh, A.R.el, A.R.hand, L.L.hp, L.L.kn, L.L.ft, L.R.hp, L.R.kn, L.R.ft];
+    root.updateMatrixWorld(true); this.atlas = new Atlas(o);
+    const mesh = this.mesh = new THREE.SkinnedMesh(buildBody(o), humanMaterial(this.atlas.tex)); mesh.castShadow = true; mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1.1, 0), 1.7);
+    root.add(mesh); mesh.bind(new THREE.Skeleton(bones), new THREE.Matrix4());
     if (o.bat) {
-      this.bat = new THREE.Group();
-      const handle = new THREE.Mesh(geo('handle', () => new THREE.CylinderGeometry(0.017, 0.017, 0.3, 8)), mat('#202020', { r: 0.9 }));
-      handle.position.y = -0.1; handle.castShadow = true; this.bat.add(handle);
-      const blade = box(0.108, 0.56, 0.04, mat('#e9cf98', { r: 0.55 }));
-      blade.position.y = -0.53; this.bat.add(blade);
-      const spine = box(0.05, 0.5, 0.02, mat('#d9bb7f', { r: 0.6 })); spine.position.set(0, -0.53, -0.025); this.bat.add(spine);
-      const sticker = box(0.11, 0.12, 0.041, mat(o.trim || '#c00', { r: 0.5 })); sticker.position.y = -0.36; this.bat.add(sticker);
-      root.add(this.bat);
-      this.batTip = new THREE.Object3D(); this.batTip.position.y = -0.75; this.bat.add(this.batTip);
+      this.bat = new THREE.Group(); batMat = batMat || humanMaterial(null); const bm = this.batMesh = new THREE.Mesh(buildBat(o), batMat); bm.castShadow = true; this.bat.add(bm); root.add(this.bat);
     }
-    this.root.traverse(c => { if (c.isMesh) c.receiveShadow = false; });
-    this.t = 0;
-    this.pose = {};
-    this._v1 = new THREE.Vector3(); this._v2 = new THREE.Vector3(); this._q = new THREE.Quaternion();
+    // taller and shorter players; softened for those whose reach matters to the ball
+    this.size = 1 + (o.cm / 186 - 1) * (o.bat || o.keeper ? 0.45 : 0.85); this.setMirror(false);
+    this.t = 0; this.pose = {};
   }
+  dispose() { this.mesh.geometry.dispose(); this.mesh.material.dispose(); this.mesh.skeleton.dispose(); this.atlas.tex.dispose(); if (this.batMesh) this.batMesh.geometry.dispose(); }
 
-  setMirror(m) { this.root.scale.x = m ? -1 : 1; if (this.numPlane) this.numPlane.scale.x = m ? -1 : 1; }
+  setMirror(m) { const s = this.size; this.root.scale.set(m ? -s : s, s, s); this.atlas.setMirror(!!m); }
+  // keep the lower foot (or knee) on the turf
+  ground(knees) {
+    this.root.updateMatrixWorld(true); const s = this.size, y0 = this.root.getWorldPosition(_a).y; let lo = 9;
+    for (const k of ['L', 'R']) { const l = this.legs[k]; lo = Math.min(lo, l.ft.getWorldPosition(_a).y - y0 - ANKLE * s); if (knees) lo = Math.min(lo, l.kn.getWorldPosition(_a).y - y0 - 0.075 * s); }
+    this.hips.position.y -= lo / s;
+  }
 
   // ----- basic joint posing -----
   resetJoints() {
     this.hips.rotation.set(0, 0, 0); this.hips.position.set(0, 0.98, 0);
     this.chest.rotation.set(0, 0, 0); this.head.rotation.set(0, 0, 0); this.neck.rotation.set(0, 0, 0);
     for (const s of ['L', 'R']) {
-      const a = this.arms[s]; a.sh.rotation.set(0, 0, s === 'L' ? 0.08 : -0.08); a.sh.quaternion.setFromEuler(a.sh.rotation); a.el.rotation.set(0, 0, 0);
-      const l = this.legs[s]; l.hp.rotation.set(0, 0, 0); l.kn.rotation.set(0, 0, 0); l.ft.rotation.set(0, 0, 0);
+      const a = this.arms[s]; a.sh.rotation.set(0, 0, s === 'L' ? 0.08 : -0.08); a.sh.quaternion.setFromEuler(a.sh.rotation); a.el.rotation.set(0, 0, 0); a.hand.quaternion.identity();
+      const l = this.legs[s]; l.hp.rotation.set(0, 0, 0); l.hp.position.x = s === 'L' ? 0.095 : -0.095; l.kn.rotation.set(0, 0, 0); l.ft.rotation.set(0, 0, 0);
     }
   }
 
@@ -158,7 +90,7 @@ export class Human {
     this.resetJoints();
     const b = Math.sin(t * 2) * 0.015;
     this.chest.rotation.x = b;
-    this.armPose('L', 0.05, 0.12, -0.15); this.armPose('R', 0.05, -0.12, -0.15);
+    this.armPose('L', 0.05, 0.1, -0.22); this.armPose('R', 0.05, -0.1, -0.22); this.legPose('L', -0.05, 0.08, -0.03, 0.05); this.legPose('R', -0.05, 0.08, -0.03, -0.05); this.ground();
     if (this.bat) this.holdBatDown();
   }
   crouch(t, depth = 0.5) {
@@ -170,7 +102,7 @@ export class Human {
     this.legPose('L', -0.9 * d, 1.5 * d, -0.6 * d, 0.25 * d);
     this.legPose('R', -0.9 * d, 1.5 * d, -0.6 * d, -0.25 * d);
     this.armPose('L', -0.8 * d, 0.2, -0.6 * d); this.armPose('R', -0.8 * d, -0.2, -0.6 * d);
-    this.head.rotation.x = -0.3 * d;
+    this.head.rotation.x = -0.3 * d; this.ground();
   }
   keeperCrouch(t, depth = 1) {
     this.crouch(t, depth);
@@ -186,13 +118,14 @@ export class Human {
     this.legPose('L', -s * amp, Math.max(0, -c) * 1.4 * speed + 0.25, 0.2);
     this.legPose('R', s * amp, Math.max(0, c) * 1.4 * speed + 0.25, 0.2);
     this.armPose('L', s * amp * 0.9, 0.1, -1.1); this.armPose('R', -s * amp * 0.9, -0.1, -1.1);
+    this.ground(); this.hips.position.y += Math.pow(Math.abs(s), 3) * 0.07 * speed;
     if (this.bat) this.carryBat(phase);
   }
   holdBatDown() {
             this.gripAt(new THREE.Vector3(-0.05, 0.95, 0.3), new THREE.Vector3(0.1, -1, 0.15));
   }
   carryBat(phase) {
-    this.placeBat(new THREE.Vector3(-0.25, 1.0 + Math.sin(phase) * 0.05, 0.1), new THREE.Vector3(0.2, -0.5, 0.9));
+    this.holdBat('R', new THREE.Vector3(0.12, -0.35 + Math.sin(phase) * 0.12, 0.9));
   }
   // place bat with handle at root-local position hp, blade direction dir (root-local)
   placeBat(hp, dir) {
@@ -209,23 +142,41 @@ export class Human {
     this.hips.rotation.set(0.25, 0, 0);
     this.chest.rotation.set(0.15, 0.25, 0);
     this.head.rotation.set(-0.15, 0.95, 0);
-    this.legPose('L', -0.25, 0.45, -0.15, 0.18); this.legs.L.hp.position.x = 0.15;
-    this.legPose('R', -0.25, 0.45, -0.15, -0.18); this.legs.R.hp.position.x = -0.15;
-    this.legs.L.hp.rotation.z = 0.2; this.legs.R.hp.rotation.z = -0.2;
+    this.plant('L', 0.2, ANKLE, -0.02, 0.35); this.plant('R', -0.2, ANKLE, -0.02, -0.05);
     const tap = Math.max(0, Math.sin(t * 3)) * 0.04;
-    const hp = new THREE.Vector3(0.02, 0.8 + tap, 0.33);
+    const hp = new THREE.Vector3(0.02, 0.87 + tap, 0.33);
     const dir = new THREE.Vector3(-0.25, -1, 0.12);
     this.gripAt(hp, dir);
   }
   // Grip bat handle at hp (root local) with blade direction dir
   gripAt(hp, dir) {
-    this.placeBat(hp, dir);
-    this.root.updateMatrixWorld(true);
-    // targets in chest space
-    const inv = this.chest.matrixWorld.clone().invert();
-    const top = this.bat.localToWorld(new THREE.Vector3(0, 0.02, 0)).applyMatrix4(inv);
-    const low = this.bat.localToWorld(new THREE.Vector3(0, -0.12, 0)).applyMatrix4(inv);
-    this.armIK('L', top, 1); this.armIK('R', low, 1);
+    this.placeBat(hp, dir); this.root.updateMatrixWorld(true);
+    _m.copy(this.chest.matrixWorld).invert(); const top = this.bat.localToWorld(new THREE.Vector3(0, -0.02, 0)).applyMatrix4(_m), low = this.bat.localToWorld(new THREE.Vector3(0, -0.135, 0)).applyMatrix4(_m), blade = low.clone().sub(top).normalize();
+    this.gripHand('L', top, blade); this.gripHand('R', low, blade);
+  }
+  // wrap one glove round the handle at point p, thumb towards the blade (chest space)
+  gripHand(side, p, blade) {
+    const a = this.arms[side], I = side === 'L' ? -1 : 1; _z.copy(blade);
+    _y.copy(a.sh.position).sub(p).normalize().add(_a.set(0, 0.15, -0.55)); _y.addScaledVector(_z, -_y.dot(_z)); if (_y.lengthSq() < 0.01) _y.set(0, 0, -1).addScaledVector(_z, _z.z); _y.normalize(); _x.crossVectors(_y, _z).normalize();
+    const Q = new THREE.Quaternion().setFromRotationMatrix(_m.makeBasis(_x, _y, _z)); this.armIK(side, new THREE.Vector3(I * GRIP[0], GRIP[1], 0).applyQuaternion(Q).negate().add(p));
+    a.hand.quaternion.copy(_q1.copy(a.sh.quaternion).multiply(a.el.quaternion).invert().multiply(Q));
+  }
+  // plant a foot: ankle at (x, y, z) in root space, toes turned by yaw (0 = facing) and dropped by pitch
+  plant(side, x, y, z, yaw = 0, pitch = 0, pole) {
+    const l = this.legs[side], hq = this.hips.quaternion, inv = _q1.copy(hq).invert(), S = l.hp.position, d = new THREE.Vector3(x, y, z).sub(this.hips.position).applyQuaternion(inv).sub(S);
+    const len = THREE.MathUtils.clamp(d.length(), 0.25, THIGH + SHIN - 0.004); d.normalize(); const n = (pole ? pole.clone() : new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw))).applyQuaternion(inv); n.addScaledVector(d, -n.dot(d)).normalize();
+    const k = Math.acos(THREE.MathUtils.clamp((THIGH * THIGH + len * len - SHIN * SHIN) / (2 * THIGH * len), -1, 1)), u = d.clone().multiplyScalar(Math.cos(k)).addScaledVector(n, Math.sin(k)), w = d.multiplyScalar(len).addScaledVector(u, -THIGH).normalize();
+    const Y = u.clone().negate(), Z = n.addScaledVector(Y, -n.dot(Y)).normalize(), X = new THREE.Vector3().crossVectors(Y, Z);
+    l.hp.quaternion.setFromRotationMatrix(_m.makeBasis(X, Y, Z)); l.kn.rotation.set(Math.acos(THREE.MathUtils.clamp(u.dot(w), -1, 1)), 0, 0);
+    const F = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, 0, 'YXZ')); l.ft.quaternion.copy(hq.clone().multiply(l.hp.quaternion).multiply(l.kn.quaternion).invert().multiply(F));
+  }
+  // bat carried in one hand, blade along dir (root space)
+  holdBat(side, dir) {
+    if (!this.bat) return; const a = this.arms[side], I = side === 'L' ? -1 : 1; this.root.updateMatrixWorld(true);
+    _m.copy(this.root.matrixWorld).invert(); const w = a.hand.getWorldPosition(new THREE.Vector3()).applyMatrix4(_m), e = a.el.getWorldPosition(_b).applyMatrix4(_m);
+    _z.copy(dir).normalize(); _y.copy(e).sub(w).normalize(); _y.addScaledVector(_z, -_y.dot(_z)); if (_y.lengthSq() < 0.01) _y.set(0, 1, 0.3).addScaledVector(_z, -_y.dot(_z)); _y.normalize(); _x.crossVectors(_y, _z).normalize();
+    const Q = new THREE.Quaternion().setFromRotationMatrix(_m.makeBasis(_x, _y, _z)), g = new THREE.Vector3(I * GRIP[0], GRIP[1], 0).applyQuaternion(Q).add(w); this.placeBat(g.addScaledVector(_z, -0.06), _z);
+    const P = this.hips.quaternion.clone().multiply(this.chest.quaternion).multiply(a.sh.quaternion).multiply(a.el.quaternion); a.hand.quaternion.copy(P.invert().multiply(Q));
   }
   // p: 0..1 progress through swing, shot: {theta, action, short:boolean, front:boolean}
   swing(p, shot, t) {
@@ -238,29 +189,31 @@ export class Human {
     const crouch = 0.9 - (shot.short ? 0 : 0.08 * stride);
     this.hips.position.set((front ? 0.28 : -0.18) * stride, crouch, 0);
     this.hips.rotation.set(0.25 + (front ? 0.15 : 0) * stride, -0.2 * stride * Math.sign(th || 1), 0);
-    if (front) {
-      this.legPose('L', -0.25 - 0.55 * stride, 0.45 + 0.25 * stride, -0.15, 0.2);
-      this.legPose('R', -0.25 + 0.35 * stride, 0.45 + 0.35 * stride, 0.2, -0.2);
-    } else {
-      this.legPose('L', -0.25 + 0.2 * stride, 0.45 - 0.1 * stride, 0, 0.2);
-      this.legPose('R', -0.25 - 0.2 * stride, 0.45 + 0.1 * stride, -0.1, -0.2);
-    }
-    this.legs.L.hp.position.x = 0.15; this.legs.R.hp.position.x = -0.15;
+    const lift = Math.sin(Math.min(1, p / 0.45) * Math.PI) * 0.07, late = THREE.MathUtils.smoothstep(p, 0.5, 0.95);
+    if (front) { this.plant('L', 0.2 + 0.4 * stride, ANKLE + lift, -0.02 + 0.1 * sz * stride, 0.35 + 0.55 * stride); this.plant('R', -0.2 + 0.06 * late, ANKLE + 0.09 * late, -0.02, 0.5 * late, 0.55 * late); }
+    else { this.plant('L', 0.2 - 0.2 * stride, ANKLE + 0.03 * late, -0.02, 0.35 + 0.3 * stride, 0.2 * late); this.plant('R', -0.2 - 0.25 * stride, ANKLE + lift, -0.04, -0.05); }
     this.head.rotation.set(-0.2, 0.95 - 0.3 * stride, 0);
     // keyframes for handle position & bat direction
     const K = [];
-    K.push([0, new THREE.Vector3(0.02, 0.8, 0.33), new THREE.Vector3(-0.25, -1, 0.12)]);
+    K.push([0, new THREE.Vector3(0.02, 0.87, 0.33), new THREE.Vector3(-0.25, -1, 0.12)]);
     K.push([0.3, new THREE.Vector3(-0.28, 1.28, 0.22), new THREE.Vector3(-0.75, 0.85, -0.2)]);
     if (shot.action === 'defend') {
-      K.push([0.62, new THREE.Vector3(0.25 + 0.05 * cx, 0.72, 0.36 + 0.05 * sz), new THREE.Vector3(0.35, -1, 0.05 + 0.2 * sz)]);
-      K.push([1, new THREE.Vector3(0.27, 0.74, 0.36), new THREE.Vector3(0.3, -1, 0.05)]);
+      K.push([0.62, new THREE.Vector3(0.25 + 0.05 * cx, 0.84, 0.36 + 0.05 * sz), new THREE.Vector3(0.35, -1, 0.05 + 0.2 * sz)]);
+      K.push([1, new THREE.Vector3(0.27, 0.86, 0.36), new THREE.Vector3(0.3, -1, 0.05)]);
+    } else if (shot.action === 'sweep') {
+      // down on the back knee, bat across the line
+      const kn = stride; this.hips.position.y = 0.9 - 0.36 * kn;
+this.plant('L', 0.2 + 0.42 * kn, ANKLE, 0.06 * kn, 0.35 + 0.8 * kn); this.plant('R', -0.2 - 0.3 * kn, ANKLE + 0.06 * kn, -0.04, 0.9 * kn, 1.1 * kn, new THREE.Vector3(0.6 * kn, -0.7 * kn, 1 - 0.7 * kn));
+      const ramp = Math.abs(th) > 2.5, sd = sz >= 0 ? 1 : -1;
+      K.push([0.62, new THREE.Vector3(0.38, 0.5, 0.4), ramp ? new THREE.Vector3(0.9, 0.1, 0.35) : new THREE.Vector3(0.45, -0.2, sd)]);
+      K.push([1, new THREE.Vector3(0.1, ramp ? 1.0 : 0.75, sd > 0 ? 0.5 : -0.05), ramp ? new THREE.Vector3(-0.4, 0.9, 0.1) : new THREE.Vector3(-0.7, 0.25, sd > 0 ? 0.6 : -0.8)]);
     } else if (shot.short) {
       // pull / cut horizontal bat
       K.push([0.62, new THREE.Vector3(0.18, 1.2, 0.42), new THREE.Vector3(cx * 0.3 + 0.1, -0.15, sz >= 0 ? 1 : -1)]);
       K.push([1, new THREE.Vector3(0.1, 1.45, sz >= 0 ? 0.5 : -0.2), new THREE.Vector3(-0.6, 0.5, sz >= 0 ? -0.8 : -0.9)]);
     } else {
       const loft = shot.action === 'loft';
-      K.push([0.62, new THREE.Vector3(0.24 + 0.12 * cx, 0.78, 0.38 + 0.12 * sz), new THREE.Vector3(0.45 * cx, -1, 0.45 * sz)]);
+      K.push([0.62, new THREE.Vector3(0.24 + 0.12 * cx, 0.86, 0.38 + 0.12 * sz), new THREE.Vector3(0.45 * cx, -1, 0.45 * sz)]);
       K.push([1, new THREE.Vector3(0.05 + 0.25 * cx, loft ? 1.62 : 1.48, 0.15 + 0.2 * sz), new THREE.Vector3(-0.7 + 0.2 * cx, 0.7, -0.5 + 0.3 * sz)]);
     }
     let i = 0; while (i < K.length - 2 && p > K[i + 1][0]) i++;
@@ -295,9 +248,11 @@ export class Human {
     this.armPose('L', la, 0.15, -0.2);
     // legs: front leg (L) plants at ~0.5
     const st = e((p - 0.2) / 0.3);
-    this.legPose('L', -0.9 * st + 0.4 * ft, 0.6 * (1 - st) + 0.1, 0.1);
+    this.legPose('L', -0.62 * st + 0.35 * ft, 0.6 * (1 - st) + 0.1, 0.1 + 0.3 * st - 0.3 * ft);
     this.legPose('R', 0.6 * st - 1.0 * ft, 0.9 * st + 0.4 * ft, 0.3);
     this.head.rotation.y = -0.4 * coil + 0.5 * rel;
+    // airborne through the gather, then land on a braced front leg
+    const y = this.hips.position.y, land = THREE.MathUtils.smoothstep(p, 0.36, 0.5); this.ground(); this.hips.position.y += (y - this.hips.position.y) * (1 - land) * (p < 0.12 ? p / 0.12 : 1);
   }
   handWorld(side, out) { return this.arms[side].hand.getWorldPosition(out); }
 
@@ -323,11 +278,17 @@ export class Human {
     this.armPose('L', -2.8, 0.4, 0); this.armPose('R', -2.8 + Math.sin(t * 9) * 0.3, -0.4, 0);
     this.legPose('L', -0.3 * j, 0.6 * j); this.legPose('R', -0.3 * j, 0.6 * j);
   }
+  raiseBat(t) {
+    this.resetJoints();
+    this.head.rotation.set(-0.25, Math.sin(t * 0.8) * 0.4, 0);
+    this.armPose('L', -2.5 + Math.sin(t * 2.2) * 0.12, 0.45, -0.15); this.armPose('R', -2.7 + Math.sin(t * 2.2) * 0.12, -0.35, -0.1);
+    this.holdBat('R', new THREE.Vector3(-0.2, 1, 0.12));
+  }
   dejected(t) {
     this.resetJoints();
     this.chest.rotation.x = 0.35; this.head.rotation.x = 0.5;
     this.armPose('L', 0, 0.1, -0.2); this.armPose('R', 0, -0.1, -0.2);
-    if (this.bat) this.placeBat(new THREE.Vector3(-0.2, 0.95, 0.2), new THREE.Vector3(0.2, -1, 0.3));
+    this.holdBat('R', new THREE.Vector3(0.05, -1, 0.35));
   }
   dive(p) {
     this.resetJoints();
@@ -348,17 +309,4 @@ export class Human {
     else if (kind === 'nb') { this.armPose('R', 0, -1.5, 0); this.armPose('L', 0, 0.1, 0); }
     else this.idle(t);
   }
-}
-
-export function numberTexture(num, name, color, textColor) {
-  const c = document.createElement('canvas'); c.width = c.height = 128;
-  const g = c.getContext('2d');
-  g.fillStyle = textColor; g.textAlign = 'center';
-  g.font = 'bold 22px -apple-system, Helvetica, Arial';
-  const sur = (name.split(' ').slice(-1)[0] || '').toUpperCase().slice(0, 10);
-  g.fillText(sur, 64, 28);
-  g.font = 'bold 84px -apple-system, Helvetica, Arial';
-  g.fillText(String(num), 64, 112);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
-  return t;
 }

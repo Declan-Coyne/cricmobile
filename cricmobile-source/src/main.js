@@ -37,6 +37,9 @@ async function checkForUpdate(app) {
     }
   } catch (e) { console.warn('update failed', e); step(`Update failed at ${stage}: ${(e && e.message) || e}`); } // keep playing the current build
 }
+import { emptyStats } from './stats.js';
+import { attach } from './manager.js';
+import { setDetail } from './body.js';
 
 const LS = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
@@ -44,7 +47,8 @@ const LS = {
   del(k) { try { localStorage.removeItem(k); } catch (e) { } },
 };
 
-const DEFAULT_SETTINGS = { diffBatPace: 'normal', diffBatSpin: 'normal', diffBowl: 'normal', quality: 'high', camera: 'broadcast', sound: true, crowdNoise: true, pitchMarker: true, batAssist: false, trail: true, time: 'day' };
+const DEFAULT_SETTINGS = { diffBatPace: 'normal', diffBatSpin: 'normal', diffBowl: 'normal', quality: 'high', camera: 'broadcast', sound: true, crowdNoise: false, pitchMarker: true, batAssist: false, trail: true, time: 'day', running: 'manual', catching: 'manual', replays: true, commentary: true, pickBatter: true, customFields: {} };
+const KEYS = ['cm_settings', 'cm_teams', 'cm_match', 'cm_series', 'cm_modes', 'cm_stats', 'cm_manager'];
 
 class App {
   constructor() {
@@ -52,6 +56,8 @@ class App {
     this.settings = { ...DEFAULT_SETTINGS, ...(d ? { diffBatPace: d, diffBatSpin: d, diffBowl: d } : {}), ...saved };
     this.teams = LS.get('cm_teams', null) || buildDefaultTeams();
     this.series = LS.get('cm_series', null);
+    this.modes = LS.get('cm_modes', {}); this.stats = { ...emptyStats(), ...LS.get('cm_stats', {}) };
+    this.mgr = LS.get('cm_manager', null); attach(this.teams, this.mgr);
     this.audio = new Audio(); this.audio.setOn(this.settings.sound); this.audio.setCrowd(this.settings.crowdNoise);
     this.initRenderer();
     this.stadium = new Stadium(this.scene, this.settings.quality);
@@ -69,7 +75,7 @@ class App {
     if (Capacitor.isNativePlatform()) this.checkUpdate();
   }
   initRenderer() {
-    const q = this.settings.quality;
+    const q = this.settings.quality; setDetail(q);
     const r = this.renderer = new THREE.WebGLRenderer({ antialias: q !== 'low', powerPreference: 'high-performance' });
     r.setPixelRatio(Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'medium' ? 1.5 : 1)); // >2x is invisible on a phone but heats it up
     r.setSize(innerWidth, innerHeight);
@@ -99,16 +105,26 @@ class App {
       this.camera.lookAt(0, 2, -10);
       if (this.camera.fov !== 50) { this.camera.fov = 50; this.camera.updateProjectionMatrix(); }
     }
-    this.scene.fog.color.set(this.stadium.night ? '#0b1428' : '#c9dcf0');
+    this.game.fx.update(this.game.paused ? 0 : dt, innerHeight * this.renderer.getPixelRatio() / (2 * Math.tan(this.camera.fov * Math.PI / 360)));
+    this.scene.fog.color.set(this.stadium.fogCol || '#c9dcf0');
     this.renderer.render(this.scene, this.camera);
   }
 
   // ----- persistence -----
   saveSettings() { LS.set('cm_settings', this.settings); this.audio.setOn(this.settings.sound); this.audio.setCrowd(this.settings.crowdNoise); }
   saveTeams() { LS.set('cm_teams', this.teams); }
-  resetTeams() { LS.del('cm_teams'); this.teams = buildDefaultTeams(); }
-  saveMatch() { if (this.game.m && !this.game.practice && !this.game.m.result) LS.set('cm_match', this.game.m); }
-  loadMatch() { return LS.get('cm_match', null); }
+  resetTeams() { // a career player survives a squad reset
+    const c = this.modes.career, me = c && R.findPlayer(this.teams, c.pid);
+    this.teams = buildDefaultTeams(); attach(this.teams, this.mgr); if (me && this.teams[c.tid]) { this.teams[c.tid].players.push(me); this.saveTeams(); } else LS.del('cm_teams');
+  }
+  saveModes() { LS.set('cm_modes', this.modes); }
+  saveMgr() { if (this.restoring) return; if (this.mgr) LS.set('cm_manager', this.mgr); else LS.del('cm_manager'); attach(this.teams, this.mgr); }
+  clearMgrMatch() { const m = LS.get('cm_match', null); if (m && m.ctx && m.ctx.mode === 'mgr') this.clearMatch(); }
+  saveStats() { LS.set('cm_stats', this.stats); }
+  backup() { const o = { app: 'cricmobile', v: 1 }; for (const k of KEYS) { const v = LS.get(k, null); if (v) o[k] = v; } return JSON.stringify(o); }
+  restore(text) { try { const o = JSON.parse(text); if (o.app !== 'cricmobile') return false; this.restoring = true; for (const k of KEYS) if (o[k]) LS.set(k, o[k]); else LS.del(k); return true; } catch (e) { return false; } }
+  saveMatch() { if (!this.restoring && this.game.m && !this.game.practice && !this.game.m.result) LS.set('cm_match', this.game.m); }
+  loadMatch() { const m = LS.get('cm_match', null); return m && m.innings && m.innings[m.cur] && m.teamIds.every(t => this.teams[t]) && m.xi.flat().every(id => R.findPlayer(this.teams, id)) ? R.migrate(m) : null; }
   clearMatch() { LS.del('cm_match'); }
 
   checkUpdate() { return Capacitor.isNativePlatform() ? checkForUpdate(this) : Promise.resolve(); }
@@ -122,7 +138,6 @@ class App {
     const m = this.loadMatch(); if (!m) return;
     this.ui.clearScreens();
     this.audio.init();
-    this.settings.time = m.time || this.settings.time;
     this.game.startMatch(m);
   }
   startPractice(cfg) { this.audio.init(); this.game.startPractice(cfg); }
