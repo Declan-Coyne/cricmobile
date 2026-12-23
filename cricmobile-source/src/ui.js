@@ -1,4 +1,5 @@
 // DOM user interface: menus, HUD, modals, editor
+import { VENUES, COUNTRIES, homeVenue } from './venues.js';
 import * as R from './rules.js';
 import { ROLE_NAMES, STYLE_NAMES, isSpin, styleHand, CSV_HEADER, defaultXI, defaultKeeper } from './data.js';
 import * as S from './series.js';
@@ -140,7 +141,7 @@ export class UI {
     const S0 = this.app.settings, L = S0.last || {}, oversOpts = { T20: [2, 5, 10, 20], ODI: [10, 20, 30, 50], TEST: [] }, ok = id => this.playable(this.teams[id]);
     if (!keep || !this.setup) {
       const format = oversOpts[L.format] ? L.format : 'T20', user = ok(L.user) ? L.user : ok(S0.fav) ? S0.fav : 'AUS';
-      this.setup = { format, overs: oversOpts[format].includes(L.overs) ? L.overs : format === 'TEST' ? null : format === 'ODI' ? 50 : 20, time: C.TIMES[L.time] ? L.time : 'day', pitch: C.PITCHES[L.pitch] ? L.pitch : 'balanced', weather: C.WEATHER[L.weather] ? L.weather : 'clear', user, opp: ok(L.opp) && L.opp !== user ? L.opp : null, back: null, ctx: null, focus: null, locked: false };
+      this.setup = { format, overs: oversOpts[format].includes(L.overs) ? L.overs : format === 'TEST' ? null : format === 'ODI' ? 50 : 20, time: C.TIMES[L.time] ? L.time : 'day', pitch: C.PITCHES[L.pitch] ? L.pitch : 'balanced', weather: C.WEATHER[L.weather] ? L.weather : 'clear', user, opp: ok(L.opp) && L.opp !== user ? L.opp : null, venue: VENUES[L.venue] ? L.venue : '', back: null, ctx: null, focus: null, locked: false };
     }
     const st = this.setup, set = o => { Object.assign(st, o); this.setupFormat(true); };
     if (!st.opp) st.opp = this.otherTeam(st.user);
@@ -153,6 +154,7 @@ export class UI {
         st.format !== 'TEST' ? this.opt('Overs', this.seg(oversOpts[st.format].map(o => [o, String(o)]), st.overs, o => set({ overs: o }))) : null,
         this.opt('Difficulty', this.quickDiff(() => this.setupFormat(true)))),
       h('div', { class: 'section' }, h('div', { class: 'group' },
+        h('button', { class: 'lrow', onclick: () => this.groundPicker(st.venue, st.user, v => set({ venue: v }), () => set({})) }, h('span', { class: 'lrow-m' }, h('b', {}, 'Ground'), h('small', {}, `${VENUES[this.groundFor(st)].name}${st.venue ? '' : ' (home)'}`)), h('i', { class: 'chev' }, '›')),
         h('button', { class: 'lrow', 'aria-expanded': String(!!st.more), onclick: () => set({ more: !st.more }) }, h('span', { class: 'lrow-m' }, h('b', {}, 'Conditions'), h('small', {}, `${C.PITCHES[st.pitch].name} pitch, ${C.WEATHER[st.weather].name.toLowerCase()}${st.format === 'TEST' ? '' : ', ' + C.TIMES[st.time].toLowerCase()}`)), h('i', { class: 'chev' + (st.more ? ' open' : '') }, '›')),
         st.more ? h('div', { class: 'more' },
           h('h4', {}, 'Pitch'), this.chipRow(names(C.PITCHES), st.pitch, v => set({ pitch: v })), h('p', { class: 'note' }, C.PITCHES[st.pitch].desc),
@@ -160,6 +162,21 @@ export class UI {
           st.format !== 'TEST' ? [h('h4', {}, 'Time'), this.chipRow(Object.entries(C.TIMES), st.time, v => set({ time: v }))] : null) : null)),
       h('div', { class: 'bottom-bar' }, h('button', { class: 'btn', onclick: () => this.lineup() }, 'Line-up'), h('button', { class: 'btn gold wide', onclick: () => this.replacing(() => this.toss()) }, 'Play')),
     ));
+  }
+  // the ground a match is played on: the one picked, or the user's home
+  groundFor(st) { return VENUES[st.venue] ? st.venue : homeVenue(st.user, this.teams[st.user]); }
+  // a little plan of a ground: taller stands are drawn thicker, covered ones brighter
+  groundPlan(v) {
+    const W = { '.': 0, b: 5, s: 5, m: 8, d: 11, D: 14, t: 17, p: 8 }, P = (r, a) => `${(40 + Math.cos(a) * r).toFixed(1)} ${(40 - Math.sin(a) * r).toFixed(1)}`; let s = '';
+    [...v.plan].forEach((k, i) => { const w = W[k]; if (!w) return; const a = Math.PI / 2 + (i - 0.5) * Math.PI / 12, b = a + Math.PI / 12 - 0.02, r = 21, q = r + w, c = k === 'b' ? '#4d8a35' : k === 'p' ? v.pav || '#a4553c' : v.seats[i % v.seats.length]; s += `<path fill="${c}" d="M${P(r, a)}A${r} ${r} 0 0 0 ${P(r, b)}L${P(q, b)}A${q} ${q} 0 0 1 ${P(q, a)}Z"/>`; if (v.roof && v.roof[k] && w > 6) s += `<path fill="none" stroke="${v.rc}" stroke-width="2.4" d="M${P(q - 1, a)}A${q} ${q} 0 0 0 ${P(q - 1, b)}"/>`; });
+    const e = h('span', { class: 'plan' }); e.innerHTML = `<svg viewBox="0 0 80 80" aria-hidden="true"><circle cx="40" cy="40" r="20" fill="${v.dry ? '#5f9a3a' : '#459336'}"/><rect x="38.8" y="35" width="2.4" height="10" fill="#d9c79a"/>${s}</svg>`; return e; // built only from venues.js
+  }
+  groundPicker(cur, user, pick, back) {
+    const home = homeVenue(user, this.teams[user]), tile = (id, v, name, sub) => h('button', { class: 'ground ' + ((cur || '') === id ? 'sel' : ''), onclick: () => pick(id) }, this.groundPlan(v), h('span', {}, h('b', {}, name), h('small', {}, sub)));
+    const by = {}; for (const [id, v] of Object.entries(VENUES)) (by[v.c] = by[v.c] || []).push([id, v]);
+    this.screen(h('div', {}, this.header('Ground', back),
+      h('div', { class: 'section' }, h('div', { class: 'grounds' }, tile('', VENUES[home], 'Home ground', VENUES[home].name), h('button', { class: 'ground', onclick: () => { const L = Object.keys(VENUES); pick(L[(Math.random() * L.length) | 0]); } }, h('span', { class: 'plan q' }, '?'), h('span', {}, h('b', {}, 'Surprise me'), h('small', {}, 'Any ground'))))),
+      Object.entries(COUNTRIES).filter(([c]) => by[c]).map(([c, n]) => h('div', { class: 'section' }, h('h3', {}, n), h('div', { class: 'grounds' }, by[c].map(([id, v]) => tile(id, v, v.name, v.city)))))));
   }
   playable(t) { return !!t && t.players.length >= 11; }
   otherTeam(id) { const L = this.catIds((this.teams[id] || {}).cat || 'Custom').filter(x => x !== id && this.playable(this.teams[x])); return L.find(x => x === 'IND') || L.find(x => x === 'AUS') || L[0] || Object.keys(this.teams).find(x => x !== id && this.playable(this.teams[x])); }
@@ -271,15 +288,15 @@ export class UI {
       this.header('Toss', () => st.locked ? st.back() : picked ? this.lineup() : this.setupFormat(true)),
       h('div', { class: 'toss' },
         h('div', { class: 'vs' }, this.teamBadge(this.teams[st.user], 70), h('b', {}, 'vs'), this.teamBadge(opp, 70)),
-        h('p', { class: 'note' }, `${st.format === 'TEST' ? 'Test match' : st.format + ', ' + st.overs + ' overs'}. ${C.PITCHES[st.pitch || 'balanced'].name} pitch, ${C.WEATHER[st.weather || 'clear'].name.toLowerCase()}`),
+        h('p', { class: 'note' }, `${VENUES[this.groundFor(st)].name}. ${st.format === 'TEST' ? 'Test match' : st.format + ', ' + st.overs + ' overs'}. ${C.PITCHES[st.pitch || 'balanced'].name} pitch, ${C.WEATHER[st.weather || 'clear'].name.toLowerCase()}`),
         h('p', { class: 'big-note' }, 'Your call'),
         h('div', { class: 'btn-row' }, h('button', { class: 'btn big gold', onclick: () => doToss('Heads') }, 'Heads'), h('button', { class: 'btn big', onclick: () => doToss('Tails') }, 'Tails')),
       )));
   }
   begin(userBatsFirst) {
     const st = this.setup;
-    this.app.settings.time = st.time; if (!st.ctx && !st.back) { this.app.settings.fav = st.user; this.app.settings.last = { format: st.format, overs: st.overs, time: st.time, pitch: st.pitch, weather: st.weather, user: st.user, opp: st.opp }; } this.app.saveSettings();
-    const cfg = { format: st.format, overs: st.overs, teamA: st.user, teamB: st.opp, xiA: st.xi, xiB: st.oppXI, keeperA: st.keeper, keeperB: st.oppKeeper, userTeam: 0, difficulty: st.difficulty, pitch: st.pitch, weather: st.weather, time: st.format === 'TEST' ? 'day' : st.time, ctx: st.ctx, focus: st.focus };
+    this.app.settings.time = st.time; if (!st.ctx && !st.back) { this.app.settings.fav = st.user; this.app.settings.last = { format: st.format, overs: st.overs, time: st.time, pitch: st.pitch, weather: st.weather, user: st.user, opp: st.opp, venue: st.venue || '' }; } this.app.saveSettings();
+    const cfg = { format: st.format, overs: st.overs, teamA: st.user, teamB: st.opp, xiA: st.xi, xiB: st.oppXI, keeperA: st.keeper, keeperB: st.oppKeeper, userTeam: 0, difficulty: st.difficulty, pitch: st.pitch, weather: st.weather, time: st.format === 'TEST' ? 'day' : st.time, ctx: st.ctx, focus: st.focus, venue: this.groundFor(st) };
     const m = R.newMatch(cfg, this.teams); if (st.intent) m.intent = st.intent;
     if (st.seriesFix != null) { m.seriesFix = st.seriesFix; m.seriesId = this.app.series.id; }
     m.toss = { userBatsFirst };
@@ -319,7 +336,7 @@ export class UI {
     const statLine = x => `${x.r} runs (HS ${x.hs}) · ${x.w} wkts`;
     const quit = () => { this.app.series = null; this.app.saveSeries(); this.mainMenu(); };
     const play = () => {
-      const go = () => { this.setup = { format: s.format, overs: s.overs, time: f.time, pitch: f.pitch, weather: f.weather, user: s.user, opp: f.a === s.user ? f.b : f.a, seriesFix: idx, back: () => this.seriesHub() }; this.lineup(); };
+      const go = () => { this.setup = { format: s.format, overs: s.overs, time: f.time, pitch: f.pitch, weather: f.weather, user: s.user, opp: f.a === s.user ? f.b : f.a, venue: homeVenue(f.a, T[f.a], idx), seriesFix: idx, back: () => this.seriesHub() }; this.lineup(); };
       this.replacing(go);
     };
     const sim = () => { const m = S.simFixture(s, f, T); S.record(s, f, m, T); this.app.saveSeries(); this.toast(f.res.text, 2500); this.seriesHub(); };
@@ -373,7 +390,8 @@ export class UI {
         h('div', { class: 'section' }, h('h3', {}, st.mode === 'bat' ? 'Opposition bowler' : 'Opposition batter'), teamSel('oppTeam'), sel(opps, 'opp', p => st.mode === 'bat' ? p.style + ' ' + p.bowlSkill : 'BAT ' + p.batSkill)),
         this.sect('Pitch', this.chipRow(Object.entries(C.PITCHES).map(([k, v]) => [k, v.name]), st.pitch, v => { st.pitch = v; render(); })),
         this.sect('Sky', this.chipRow(Object.entries(C.WEATHER).map(([k, v]) => [k, v.name]), st.weather, v => { st.weather = v; render(); })),
-        h('div', { class: 'bottom-bar' }, h('button', { class: 'btn gold wide', onclick: () => { this.clearScreens(); this.app.startPractice({ pitch: st.pitch, weather: st.weather, mode: st.mode, batter: st.mode === 'bat' ? st.user : st.opp, bowler: st.mode === 'bat' ? st.opp : st.user }); } }, 'Start')),
+        this.group(null, h('button', { class: 'lrow', onclick: () => this.groundPicker(st.venue, st.userTeam, v => { st.venue = v; render(); }, render) }, h('span', { class: 'lrow-m' }, h('b', {}, 'Ground'), h('small', {}, VENUES[st.venue || homeVenue(st.userTeam, ut)].name)), h('i', { class: 'chev' }, '›'))),
+        h('div', { class: 'bottom-bar' }, h('button', { class: 'btn gold wide', onclick: () => { this.clearScreens(); this.app.startPractice({ venue: st.venue || homeVenue(st.userTeam, ut), pitch: st.pitch, weather: st.weather, mode: st.mode, batter: st.mode === 'bat' ? st.user : st.opp, bowler: st.mode === 'bat' ? st.opp : st.user }); } }, 'Start')),
       ));
     };
     render();

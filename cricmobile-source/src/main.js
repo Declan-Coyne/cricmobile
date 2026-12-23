@@ -39,6 +39,7 @@ async function checkForUpdate(app) {
 }
 import { VERSION } from './version.js';
 import { emptyStats } from './stats.js';
+import { homeVenue } from './venues.js';
 import { attach } from './manager.js';
 import { setDetail } from './body.js';
 
@@ -61,7 +62,7 @@ class App {
     this.mgr = LS.get('cm_manager', null); attach(this.teams, this.mgr);
     this.audio = createAudio(); this.audio.setOn(this.settings.sound); this.audio.setCrowd(this.settings.crowdNoise);
     this.initRenderer();
-    this.stadium = new Stadium(this.scene, this.settings.quality);
+    this.stadium = new Stadium(this.scene, this.settings.quality, this.homeGround());
     this.ui = new UI(this);
     this.game = new Game({ renderer: this.renderer, scene: this.scene, camera: this.camera, stadium: this.stadium, audio: this.audio, ui: this.ui, settings: this.settings, getTeams: () => this.teams, save: () => this.saveMatch(), saveSettings: () => this.saveSettings() });
     this.ui.mainMenu();
@@ -76,6 +77,7 @@ class App {
     this.updateStatus = 'Updates only work in the iPhone app';
     if (Capacitor.isNativePlatform()) this.checkUpdate();
   }
+  homeGround() { const id = this.settings.fav || 'AUS'; return homeVenue(id, this.teams[id]); }
   initRenderer() {
     const q = this.bootQuality = this.settings.quality; setDetail(q);
     const r = this.renderer = new THREE.WebGLRenderer({ antialias: q !== 'low', powerPreference: 'high-performance' });
@@ -121,6 +123,7 @@ class App {
     }
     this.game.fx.update(this.game.paused ? 0 : dt, innerHeight * this.renderer.getPixelRatio() / (2 * Math.tan(this.camera.fov * Math.PI / 360)));
     this.scene.fog.color.set(this.stadium.fogCol || '#c9dcf0');
+    const G = this.game; this.stadium.groundShadows(G.m ? [G.humans.values(), G.umpires] : [], !G.m || G.phase === 'replay' || G.camMode === 'follow');
     this.renderer.render(this.scene, this.camera);
   }
 

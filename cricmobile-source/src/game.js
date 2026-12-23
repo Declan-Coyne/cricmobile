@@ -6,6 +6,7 @@ import * as P from './physics.js';
 import * as R from './rules.js';
 import * as AI from './ai.js';
 import { isSpin } from './data.js';
+import { homeVenue } from './venues.js';
 import * as C from './conditions.js';
 import { FX } from './fx.js';
 import { Recorder, Player } from './replay.js';
@@ -130,6 +131,7 @@ export class Game {
     const teams = this.getTeams();
     R.migrate(m); this.clips = []; this._light = null; this.applyConditions();
     if (m.format === 'TEST') m.lastDay = C.dayOf(m);
+    this.stadium.setVenue(m.venue || homeVenue(m.teamIds[0], teams[m.teamIds[0]]));
     this.stadium.colourCrowd(teams[m.teamIds[0]].kit[0], teams[m.teamIds[1]].kit[0]);
     this.ballMesh.material.color.set(m.format === 'TEST' ? '#a3121e' : '#f6f6f6');
     this.ui.showHUD(true);
@@ -152,7 +154,7 @@ export class Game {
     R.setBowler(fake, cfg.bowler);
     this.m = fake;
     this.landed = {}; this.practice = { ...cfg, runs: 0, balls: 0, outs: 0, f4: 0, s6: 0, log: [] };
-    this.clearHumans();
+    this.clearHumans(); this.stadium.setVenue(cfg.venue || homeVenue(this.teamOf(cfg.batter), teams[this.teamOf(cfg.batter)]));
     this._light = null; this.applyConditions();
     this.ballMesh.material.color.set('#f6f6f6');
     this.ui.showHUD(true);
@@ -406,8 +408,9 @@ export class Game {
       case 'dead': this.updateDead(sdt); break;
       case 'review': this.updateReview(dt); break;
       case 'replay': this.updateReplay(dt); return;
-      case 'cut': this.updateCut(dt); this.stadium.update(t, dt); return;
+      case 'cut': this.updateCut(dt); this.settlePoses(dt); this.stadium.update(t, dt); return;
     }
+    this.settlePoses(sdt);
     if ((this.phase === 'flight' || this.phase === 'live' || this.phase === 'dead') && this.ballMesh.visible) this.rec.tick(sdt, this.ballMesh.position);
     this.updateMeter(dt);
     this.ui.miniField(this);
@@ -415,6 +418,7 @@ export class Game {
     this.stadium.update(t, dt);
   }
 
+  settlePoses(dt) { for (const h of this.humans.values()) if (h.root.parent) h.settle(dt); for (const u of this.umpires) if (u.root.parent) u.settle(dt); }
   animateIdle() {
     const t = this.time;
     if (this.hStriker) this.hStriker.stance(t);
@@ -454,6 +458,7 @@ export class Game {
       const p = (t - this.runTime) / this.strideTime;
       hb.root.position.z = endZ + Math.min(p, 1) * 0.6;
       hb.bowlAction(Math.min(p, 1), this.spin);
+      this.hStriker.stance(this.time, THREE.MathUtils.smoothstep(p, 0.1, 0.62));
       if (p >= 0.62 && !this.ball) this.release();
       // non-striker backs up
       this.hNon.root.position.z = -PITCH + 0.4 + Math.max(0, p - 0.4) * 1.2;
@@ -691,15 +696,14 @@ export class Game {
 
   animateBatter() {
     const ba = this.batAnim, h = this.hStriker;
-    if (!ba) { h.stance(this.time); return; }
-    const p = Math.min(1, (this.time - ba.start) / ba.dur);
+    if (!ba) { h.stance(this.time, this.phase === 'live' || this.phase === 'dead' ? 0 : 1); return; }
+    const p = (this.time - ba.start) / ba.dur;
     if (ba.leave) {
       // shoulder arms: lift bat high
-      h.stance(this.time);
-      h.gripAt(new THREE.Vector3(-0.15, 1.45 * Math.min(1, p * 2.5) + 0.8 * (1 - Math.min(1, p * 2.5)), 0.2), new THREE.Vector3(-0.6, 0.6, -0.3));
-      return;
+      if (p < 3) h.leave(p); else h.watch(this.time, 0); return;
     }
-    h.swing(p, ba.shot, this.time);
+    if (!ba.shot.ball && p < 0.3 && this.ball && this.ball.sim.cross.contact) h.aimAt(ba.shot, this.ballPosAt(this.ball.sim.cross.contact.t));
+    if (p < (ba.shot.action === 'defend' ? 2.4 : 3.4)) h.swing(p, ba.shot, this.time); else h.watch(this.time, ba.shot.theta);
   }
 
   updateLive(dt) {

@@ -1,4 +1,5 @@
 // Screens for the club management career.
+import { homeVenue } from './venues.js';
 import * as R from './rules.js';
 import * as G from './manager.js';
 import * as C from './conditions.js';
@@ -198,7 +199,7 @@ export function installManager(UI, h) {
       const fmt = G.fmtOf(f.comp), opp = f.a === g.user ? f.b : f.a, xi = G.pickXI(g, g.user, fmt), ox = G.pickXI(g, opp, fmt), av = L => Math.round(L.reduce((a, i) => a + G.ovr(g.players[i]), 0) / L.length), sv = this.app.loadMatch(), mine = sv && sv.ctx && sv.ctx.mode === 'mgr' && sv.ctx.fid === f.id && sv.ctx.gid === g.id;
       const best = (L, k) => L.map(i => g.players[i]).sort((a, b) => k(b) - k(a))[0], tired = xi.map(i => g.players[i]).filter(p => p.fit < 62);
       const guard = fn => () => { if (sv && !mine) this.confirm('Another match is saved. Starting this one replaces it.', () => { this.app.clearMatch(); fn(); }); else fn(); };
-      const play = guard(() => this.launch({ fmt, overs: G.oversOf(g, f.comp), user: g.user, opp, diff: g.diff, pitch: f.pitch, weather: f.weather, time: f.time, ctx: { mode: 'mgr', fid: f.id, gid: g.id }, xi: xi.map(i => G.eid(g.user, i)), keeper: G.eid(g.user, G.keeperOf(g, g.user, xi)), force: true, back: () => this.mgrMatchday() }));
+      const play = guard(() => this.launch({ fmt, overs: G.oversOf(g, f.comp), user: g.user, opp, diff: g.diff, pitch: f.pitch, weather: f.weather, time: f.time, ctx: { mode: 'mgr', fid: f.id, gid: g.id }, venue: homeVenue(f.a), xi: xi.map(i => G.eid(g.user, i)), keeper: G.eid(g.user, G.keeperOf(g, g.user, xi)), force: true, back: () => this.mgrMatchday() }));
       this.mscreen('match', 'Match day', h('div', {}, h('div', { class: 'hero' }, h('small', {}, f.comp === 'cup' ? `Cup, ${G.CUPN[f.r].toLowerCase()}` : `League, round ${f.r + 1}`), h('div', { class: 'vs' }, this.teamBadge(this.club(f.a), 64), h('b', {}, 'v'), this.teamBadge(this.club(f.b), 64)), h('p', { class: 'center big-note' }, `${this.club(f.a).name} v ${this.club(f.b).name}`), h('p', { class: 'note center' }, `${f.a === g.user ? 'Home' : 'Away'} · ${G.oversOf(g, f.comp)} overs · ${C.PITCHES[f.pitch].name} pitch, ${C.WEATHER[f.weather].name.toLowerCase()} · ${C.TIMES[f.time].toLowerCase()}`)),
         h('table', { class: 'card cmp' }, h('tr', {}, h('th', {}, ''), h('th', {}, 'You'), h('th', {}, this.club(opp).short)), h('tr', {}, h('td', {}, 'Team rating'), h('td', {}, String(av(xi))), h('td', {}, String(av(ox)))), h('tr', {}, h('td', {}, 'League place'), h('td', {}, G.ord(G.position(g))), h('td', {}, G.ord(G.position(g, opp)) + (this.club(opp).div !== G.me(g).div ? ` (Div ${this.club(opp).div})` : '')))),
         ln('Their danger batter', best(ox, p => p.bs).name), ln('Their danger bowler', best(ox, p => p.bw).name), tired.length ? h('p', { class: 'note warn-t' }, `Tired: ${tired.map(p => p.name).join(', ')}`) : null, btn('Team sheet and tactics', () => { this._tf = fmt; this.mgrTactics('match'); }, 'wide'),

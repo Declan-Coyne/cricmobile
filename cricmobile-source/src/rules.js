@@ -27,7 +27,7 @@ export function newMatch(cfg, teams) {
     innings: [], cur: -1, result: null, totalBalls: 0,
     toss: null, followOn: false,
     pitch: cfg.pitch || 'balanced', weather: cfg.weather || 'clear', time: cfg.time || 'day',
-    maxWkts: cfg.maxWkts || 10, focus: cfg.focus || null, ctx: cfg.ctx || null,
+    maxWkts: cfg.maxWkts || 10, focus: cfg.focus || null, ctx: cfg.ctx || null, venue: cfg.venue || null,
   };
   for (const t of [0, 1]) for (const pid of m.xi[t]) {
     const p = findPlayer(teams, pid);

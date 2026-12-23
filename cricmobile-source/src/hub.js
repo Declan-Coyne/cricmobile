@@ -1,4 +1,5 @@
 // Extra screens: modes, records, charts, field editor, live overlays. Mixed into UI.
+import { homeVenue } from './venues.js';
 import * as THREE from 'three';
 import * as R from './rules.js';
 import * as M from './modes.js';
@@ -31,7 +32,7 @@ export function installHub(UI, h) {
     // ================= launch a match that belongs to a mode =================
     launch(cfg) { // { fmt, overs, user, opp, diff, pitch, weather, time, ctx, xi?, focus? }
       const go = () => {
-        this.setup = { format: cfg.fmt, overs: cfg.fmt === 'TEST' ? null : cfg.overs, difficulty: cfg.diff, time: cfg.time || 'day', pitch: cfg.pitch || 'balanced', weather: cfg.weather || 'clear', user: cfg.user, opp: cfg.opp, ctx: cfg.ctx, focus: cfg.focus || null, back: cfg.back };
+        this.setup = { format: cfg.fmt, overs: cfg.fmt === 'TEST' ? null : cfg.overs, difficulty: cfg.diff, time: cfg.time || 'day', pitch: cfg.pitch || 'balanced', weather: cfg.weather || 'clear', user: cfg.user, opp: cfg.opp, ctx: cfg.ctx, focus: cfg.focus || null, venue: cfg.venue || '', back: cfg.back };
         const t = this.teams[cfg.user];
         if (cfg.xi) { this.setup.xi = cfg.xi; this.setup.locked = true; this.setup.keeper = cfg.keeper || this.defaultKeeper(t, cfg.xi); this.toss(); } else this.lineup();
       };
@@ -54,7 +55,7 @@ export function installHub(UI, h) {
       this.screen(h('div', {}, this.header('Player career', () => this.mainMenu()), card, h('div', { class: 'chips center' }, [['next', 'Player'], ['season', 'Season'], ['stats', 'Stats']].map(([k, l]) => h('button', { class: 'chip ' + (k === tab ? 'sel' : ''), onclick: () => this.careerHub(k) }, l))), body,
         tab === 'next' ? h('p', { class: 'note' }, 'You play only your own part. Everything else is simulated until you are on strike or have the ball.') : null,
         h('button', { class: 'btn ghost wide', onclick: () => this.confirm('Retire this player? The career is deleted.', () => { this.teams[c.tid].players = this.teams[c.tid].players.filter(x => x.id !== c.pid); this.app.saveTeams(); this.app.modes.career = null; this.app.saveModes(); this.mainMenu(); }) }, 'Retire'),
-        f ? this.bottom('Play next match', () => { const xi = M.careerXI(c, T, f.fmt); this.launch({ fmt: f.fmt, overs: f.fmt === 'TEST' ? null : c.short ? (f.fmt === 'T20' ? 10 : 20) : f.fmt === 'T20' ? 20 : 50, user: c.tid, opp: f.opp, diff: c.diff, pitch: f.pitch, weather: f.weather, time: f.time, ctx: { mode: 'career' }, xi, focus: c.pid, back: () => this.careerHub() }); })
+        f ? this.bottom('Play next match', () => { const xi = M.careerXI(c, T, f.fmt); this.launch({ fmt: f.fmt, overs: f.fmt === 'TEST' ? null : c.short ? (f.fmt === 'T20' ? 10 : 20) : f.fmt === 'T20' ? 20 : 50, user: c.tid, opp: f.opp, diff: c.diff, pitch: f.pitch, weather: f.weather, time: f.time, ctx: { mode: 'career' }, venue: c.idx % 2 ? homeVenue(f.opp, T[f.opp], c.idx) : homeVenue(c.tid, T[c.tid], c.idx), xi, focus: c.pid, back: () => this.careerHub() }); })
           : this.bottom(`Start season ${c.season + 1}`, () => { M.nextSeason(c, T); this.app.saveTeams(); this.app.saveModes(); this.careerHub(); })));
     },
     careerSetup() {
