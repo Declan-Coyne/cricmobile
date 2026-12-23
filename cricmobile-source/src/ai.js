@@ -46,33 +46,33 @@ export function aiDelivery(m, bowler, batter, ballNo) {
   const inn = curInn(m);
   const death = m.overs && inn.balls / 6 >= m.overs * 0.8;
   const r = Math.random();
-  let type = 'stock', len = 6, u = 0.15;
+  let type = 'stock', speed = 'normal', len = 6, u = 0.15;
   if (!spin) {
     if (death) {
-      if (r < 0.35) { type = 'yorker'; len = 1.0; u = 0.05; }
-      else if (r < 0.55) { type = 'slower'; len = 5.5; u = 0.2; }
-      else if (r < 0.7) { type = 'bouncer'; len = 10.8; u = 0.0; }
+      if (r < 0.35) { len = 1.0; u = 0.05; }
+      else if (r < 0.55) { speed = 'slow'; len = 5.5; u = 0.2; }
+      else if (r < 0.7) { len = 10.8; u = 0.0; }
       else { type = 'stock'; len = rnd(4.5, 6.5); u = rnd(0.25, 0.6); }
     } else {
       if (r < 0.28) { type = 'out'; len = rnd(5, 7); u = rnd(0.12, 0.35); }
       else if (r < 0.42) { type = 'in'; len = rnd(4.5, 6.5); u = rnd(-0.05, 0.15); }
-      else if (r < 0.5) { type = 'bouncer'; len = rnd(10, 11.5); u = rnd(-0.1, 0.2); }
-      else if (r < 0.56) { type = 'yorker'; len = 1.1; u = 0.0; }
+      else if (r < 0.5) { len = rnd(10, 11.5); u = rnd(-0.1, 0.2); }
+      else if (r < 0.56) { len = 1.1; u = 0.0; }
       else if (r < 0.63) { type = 'cutter'; len = rnd(5.5, 7.5); u = rnd(0.05, 0.3); }
-      else if (r < 0.68 && m.format !== 'TEST') { type = 'slower'; len = rnd(5, 7); u = 0.15; }
+      else if (r < 0.68 && m.format !== 'TEST') { speed = 'slow'; len = rnd(5, 7); u = 0.15; }
       else { type = 'stock'; len = rnd(5.5, 7.5); u = rnd(0.08, 0.32); }
     }
   } else {
     if (r < 0.5) { type = 'stock'; len = rnd(3.8, 5.2); u = rnd(-0.05, 0.25); }
-    else if (r < 0.65) { type = 'flight'; len = rnd(3, 4.2); u = rnd(0.05, 0.3); }
-    else if (r < 0.78) { type = 'quick'; len = rnd(4.5, 5.8); u = rnd(-0.05, 0.12); }
+    else if (r < 0.65) { speed = 'flight'; len = rnd(3, 4.2); u = rnd(0.05, 0.3); }
+    else if (r < 0.78) { speed = 'fast'; len = rnd(4.5, 5.8); u = rnd(-0.05, 0.12); }
     else if (r < 0.88) { type = 'arm'; len = rnd(4, 5.2); u = rnd(-0.05, 0.1); }
     else { type = 'wrong'; len = rnd(3.8, 5); u = rnd(0, 0.25); }
     if (death) len -= 0.5;
   }
   // test match: more patience, fourth/fifth stump channel
-  if (m.format === 'TEST' && !spin && type !== 'bouncer') u += 0.08;
-  return { type, target: { u, len } };
+  if (m.format === 'TEST' && !spin && len < 9.5) u += 0.08;
+  return { type, speed, target: { u, len } };
 }
 
 // ---------- AI batter ----------
@@ -99,6 +99,7 @@ export function threatOf(info) {
   return clamp(0.1 + 0.6 * L * Ln + mv + pace, 0, 1);
 }
 
+const NICK_LEVEL = { easy: 1.3, normal: 1, hard: 0.85, legend: 0.7 };
 const DIFF_AI_BAT = { easy: -0.08, normal: 0, hard: 0.05, legend: 0.1 };
 
 export function aiShot(m, batter, bowler, info, level = 'normal') {
@@ -129,6 +130,7 @@ export function aiShot(m, batter, bowler, info, level = 'normal') {
   // quality
   let mu = 0.72 + 0.34 * (batter.batSkill - 75) / 25 - 0.42 * (T - 0.5) - 0.1 * (bowler.bowlSkill - 80) / 20 + diff;
   if (action === 'loft') mu -= 0.06 + (goodBall ? 0.1 : 0);
+  mu -= info.surprise || 0; // change of pace
   if (action === 'defend') mu += 0.18;
   const bs = curInn(m).bs[batter.id];
   if (bs && bs.b < 8) mu -= 0.05; // not set yet
@@ -136,7 +138,11 @@ export function aiShot(m, batter, bowler, info, level = 'normal') {
   let q = clamp(mu + gauss() * 0.19, 0, 1);
   // sometimes simply beaten: good balls and lesser batters
   if (Math.random() < 0.012 + 0.07 * T * T * (1.25 - batter.batSkill / 100) + (action === 'defend' ? 0 : 0.012)) q = 0.05;
-  return { action, theta, q, late: Math.random() < 0.6 };
+  // a good ball in the channel can take the outside edge
+  const nickP = (0.018 + 0.078 * T * T) * (u > 0.02 && u < 0.6 ? 1 : 0.25) * (2.6 - batter.batSkill / 50) * (m.format === 'TEST' ? 1.4 : m.format === 'ODI' ? 0.85 : 0.7) * (info.spin ? 0.7 : 1) * (userBowling ? NICK_LEVEL[level] || 1 : 1);
+  const nick = q > 0.12 && action !== 'sweep' && Math.random() < nickP;
+  if (nick) q = rnd(0.13, 0.26);
+  return { action, theta, q, late: nick || Math.random() < 0.6, nick };
 }
 
 // ---------- Quick simulation of a ball ----------

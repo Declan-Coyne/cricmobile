@@ -7,7 +7,7 @@ import * as C from './conditions.js';
 import * as M from './modes.js';
 import { recordMatch } from './stats.js';
 import { installManager } from './mgrui.js';
-import { PACE_TYPES, SPIN_TYPES, spinVariationName } from './physics.js';
+import { deliveryTypes, deliverySpeeds } from './physics.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const h = (tag, attrs = {}, ...kids) => {
@@ -98,8 +98,8 @@ export class UI {
       h('h3', {}, 'Running'),
       h('p', {}, 'After you hit it, tap RUN for each run and tap it again mid-run to call another. BACK sends the batters back if they are not too far down. The panel shows both batters crossing (gold is the one who hit it) and the throw coming in, with the danger end in red. DIVE lights up near the crease and gets you home quicker, but go too early and you fall short, and you cannot run again until the batter is up. You can be run out. Settings has automatic running if you prefer.'),
       h('h3', {}, 'Bowling'),
-      h('p', {}, 'Choose a delivery, drag on the pitch to aim, press BOWL, then tap when the needle is in the green. The far-right red is a no-ball. Tired bowlers lose pace and accuracy, so watch the bar next to their name.'),
-      h('p', {}, 'Tap Field for presets or to place your own. In limited overs only 2 fielders may be outside the ring in the powerplay, then 4 (ODI) or 5.'),
+      h('p', {}, 'Choose the ball, then its speed, and drag anywhere to move the pitch marker (right up for a yorker, well short for a bouncer), press BOWL, then tap when the needle is in the green. The far-right red is a no-ball. Tired bowlers lose pace and accuracy, so watch the bar next to their name.'),
+      h('p', {}, 'Each bowler keeps their marker and side of the wicket until you change them. Tap Field for presets or to place your own. In limited overs only 2 fielders may be outside the ring in the powerplay, then 4 (ODI) or 5.'),
       h('h3', {}, 'Catching and reviews'),
       h('p', {}, 'When the ball is in the air to one of your fielders, tap as the white ring closes on the gold one. If an LBW goes against you, tap REVIEW before the next ball. Umpires do get some wrong.'),
       h('h3', {}, 'Conditions'),
@@ -479,7 +479,7 @@ export class UI {
         h('div', { class: 'sb-over', id: 'sb-over' })),
       h('div', { id: 'banner' }), h('div', { id: 'timing' }), h('div', { id: 'speed' }),
       h('div', { id: 'meter' }, h('div', { class: 'm-bar' }, h('div', { class: 'm-z z1' }), h('div', { class: 'm-z z2' }), h('div', { class: 'm-z z3' }), h('div', { class: 'm-z z2' }), h('div', { class: 'm-z z1' }), h('div', { class: 'm-z z0' }), h('div', { class: 'm-needle', id: 'm-needle' })), h('div', { class: 'm-label' }, 'TAP IN THE GREEN')),
-      h('div', { id: 'com' }), h('div', { id: 'shot' }), h('div', { id: 'rtag' }), h('div', { id: 'mile' }), h('div', { id: 'drs' }), h('div', { id: 'ring' }, h('i', {}), h('b', {})), h('div', { id: 'runp' }), h('div', { id: 'live' }),
+      h('div', { id: 'com' }), h('div', { id: 'shot' }), h('div', { id: 'rtag' }), h('div', { id: 'mile' }), h('div', { id: 'drs' }), h('div', { id: 'ring' }, h('i', {}), h('b', {})), h('div', { id: 'runp' }), h('canvas', { id: 'mini', width: 216, height: 216, onclick: () => this.fieldView() }), h('div', { id: 'live' }),
       h('div', { id: 'controls' }));
     this.root.append(this.hud);
     this.showHUD(false);
@@ -530,15 +530,18 @@ export class UI {
   hideBatHint() { const e = $('#bat-hint'); if (e) e.style.opacity = 0; }
   showBowlControls(game) {
     const c = $('#controls'); c.innerHTML = '';
-    const spin = game.spin;
-    const types = spin ? SPIN_TYPES : PACE_TYPES;
-    const chips = h('div', { class: 'chips scroll' }, Object.entries(types).map(([k, v]) => h('button', { class: 'chip ' + (game.deliveryType === k ? 'sel' : ''), onpointerdown: (e) => { e.stopPropagation(); game.setDeliveryType(k); [...chips.children].forEach(b => b.classList.toggle('sel', b.dataset.k === k)); }, 'data-k': k }, k === 'wrong' ? spinVariationName(game.bowler.style) : v.name)));
-    if (!types[game.deliveryType]) game.setDeliveryType('stock');
-    const fp = h('button', { class: 'chip', onpointerdown: (e) => { e.stopPropagation(); this.fieldMenu(() => game.setupBall()); } }, 'Field: ' + game.fieldPreset);
-    const rw = h('button', { class: 'chip', onpointerdown: (e) => { e.stopPropagation(); game.round = !game.round; game.setupBall(); } }, game.round ? 'Round the wicket' : 'Over the wicket');
+    const plan = game.plan(), style = game.bowler.style;
+    const pick = (label, key, opts) => {
+      if (!opts[plan[key]]) plan[key] = Object.keys(opts).find(k => k === 'stock' || k === 'normal');
+      const row = h('div', { class: 'seg fit-n' }, Object.entries(opts).map(([k, l]) => h('button', { class: 'seg-b ' + (plan[key] === k ? 'sel' : ''), 'data-k': k, onpointerdown: (e) => { e.stopPropagation(); plan[key] = k; [...row.children].forEach(b => b.classList.toggle('sel', b.dataset.k === k)); } }, l)));
+      return h('div', { class: 'pick' }, h('span', {}, label), row);
+    };
+    const fp = h('button', { class: 'chip', onclick: () => { this.fieldMenu(() => game.setupBall()); } }, 'Field: ' + game.fieldPreset);
+    const rw = h('button', { class: 'chip', onpointerdown: (e) => { e.stopPropagation(); const a = game.plan(); a.round = !a.round; game.setupBall(); } }, game.plan().round ? 'Round the wicket' : 'Over the wicket');
     const bowl = h('button', { class: 'btn gold bowl-btn', onpointerdown: (e) => { e.stopPropagation(); this.hideControls(); game.startRunUp(); } }, 'BOWL');
-    c.append(h('div', { class: 'bat-hint' }, 'Drag on the pitch to aim · ' + game.bowler.name + ' · ' + (STYLE_NAMES[game.bowler.style] || '')), chips, h('div', { class: 'chips' }, fp, rw), h('div', { class: 'row-b' }, bowl));
+    c.append(h('div', { class: 'bat-hint' }, h('b', { id: 'aim-l' }, game.aimText()), h('span', {}, 'Drag anywhere to move the marker')), h('div', { class: 'chips' }, fp, rw), pick('Ball', 'type', deliveryTypes(style)), pick('Speed', 'speed', deliverySpeeds(style)), h('div', { class: 'row-b' }, bowl));
   }
+  aimLabel(t) { const e = $('#aim-l'); if (e) e.textContent = t; }
   showMeter(v) { if (v) $('#controls').innerHTML = ''; $('#meter').style.display = v ? 'block' : 'none'; if (v) { $('#meter').classList.remove('locked'); } }
   updateMeter(v) { $('#m-needle').style.left = (v * 100) + '%'; }
   meterLocked(v) { $('#meter').classList.add('locked'); }
@@ -556,19 +559,18 @@ export class UI {
   bindTouch() {
     const layer = $('#touch');
     let st = null;
-    const norm = (e) => ({ x: (e.clientX / innerWidth) * 2 - 1, y: -(e.clientY / innerHeight) * 2 + 1 });
     layer.addEventListener('pointerdown', (e) => {
       const g = this.game; if (!g || !g.m) return;
       this.app.audio.init();
-      st = { x: e.clientX, y: e.clientY, t: performance.now(), fired: false };
-      if (g.phase === 'aim') { const n = norm(e); g.setAimFromScreen(n.x, n.y); }
-      else if (g.phase === 'runup' && g.userRole() === 'bowl') g.lockMeter();
+      if (st && g.phase === 'aim') return; // a second finger must not move the marker
+      st = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), fired: g.phase === 'aim' };
+      if (g.phase === 'runup' && g.userRole() === 'bowl') g.lockMeter();
       else if (g.catchTap()) st.fired = true;
       layer.setPointerCapture && layer.setPointerCapture(e.pointerId);
     });
     layer.addEventListener('pointermove', (e) => {
       const g = this.game; if (!st || !g || !g.m) return;
-      if (g.phase === 'aim') { const n = norm(e); g.setAimFromScreen(n.x, n.y); return; }
+      if (g.phase === 'aim') { if (e.pointerId !== st.id) return; g.dragAim((e.clientX - st.x) / innerWidth, (e.clientY - st.y) / innerWidth); st.x = e.clientX; st.y = e.clientY; return; }
       const dx = e.clientX - st.x, dy = e.clientY - st.y;
       if (!st.fired && Math.hypot(dx, dy) > 22 && g.userRole() === 'bat') { st.fired = true; g.onSwipe(dx, dy); }
     });
