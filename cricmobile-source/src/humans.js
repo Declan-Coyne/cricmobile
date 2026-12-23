@@ -143,7 +143,7 @@ export class Human {
     this.hips.position.set(-0.03 * e, 0.87 - 0.02 * e + br, 0); this.hips.rotation.set(0.25, 0, 0);
     this.chest.rotation.set(m(GUARD.body[2], READY.body[2]), m(GUARD.body[0], READY.body[0]), 0);
     this.head.rotation.set(-0.15, m(0.95, 1.08), 0);
-    const step = Math.sin(e * Math.PI) * 0.025; this.plant('L', 0.21, ANKLE + step * 0.6, -0.02, 0.35); this.plant('R', -0.21 - 0.02 * e, ANKLE + step, -0.02 + 0.02 * e, -0.05);
+    const step = Math.sin(e * Math.PI) * 0.025 + (this.shuffle || 0); this.plant('L', 0.21, ANKLE + step * 0.6, -0.02, 0.35); this.plant('R', -0.21 - 0.02 * e, ANKLE + step, -0.02 + 0.02 * e, -0.05);
     // two little taps of the bat, then still
     const w = (t * 0.9) % 2.4, tap = (w < 0.8 ? Math.abs(Math.sin(w * Math.PI / 0.4)) : 0) * 0.045 * (1 - e);
     _p.set(m(GUARD.hp[0], READY.hp[0]), m(GUARD.hp[1], READY.hp[1]) + tap + br, m(GUARD.hp[2], READY.hp[2])); const q = -0.27 + (-2.06 + 0.27) * e, az = 0.35 * e; // blade swings up through an arc
@@ -189,7 +189,12 @@ export class Human {
   // p: 0.62 is contact, 1.2 the top of the follow through, held after that. shot: { theta, action, short, front }
   swing(p, shot, t) {
     this.resetJoints(); const S = sample(shot, p, _S), F = feet(shot, p), B = S.body, br = p > 1.2 ? Math.sin(t * 2.4) * 0.006 : 0;
-    if (shot.ball) { const w = THREE.MathUtils.smoothstep(p, 0.24, 0.58) * (1 - THREE.MathUtils.smoothstep(p, 0.68, 1)); S.hp.addScaledVector(shot.ball, w); F.hz += shot.ball.z * 0.3 * w; F.L[2] += shot.ball.z * 0.35 * THREE.MathUtils.smoothstep(p, 0.05, 0.45); }
+    if (shot.aim) { // move to the ball, then bring the middle of the bat through it
+      const A = shot.aim, go = THREE.MathUtils.smoothstep(p, 0.02, HIT - 0.04), w = THREE.MathUtils.smoothstep(p, 0.28, HIT - 0.02) * (1 - THREE.MathUtils.smoothstep(p, HIT + 0.05, 0.95)), hop = Math.sin(go * Math.PI) * Math.min(0.06, Math.hypot(A.sx, A.sz) * 0.2);
+      S.hp.x += A.sx * go; S.hp.z += A.sz * go; S.hp.y += A.y * w; S.dir.lerp(A.dir, w).normalize(); F.hy -= A.low * w; B[2] += A.low * 0.9 * w;
+      F.hx += A.sx * go; F.hz += A.sz * go; F.L[0] += A.sx * go; F.L[2] += A.sz * go; F.R[0] += A.sx * go; F.R[2] += A.sz * go; F.L[1] += hop; F.R[1] += hop * 0.6;
+    }
+    this.padTo(shot, p, F);
     this.hips.position.set(F.hx, F.hy + br, F.hz); this.hips.rotation.set(0.22, B[1], -B[3]); this.chest.rotation.set(B[2], B[0], -B[3] * 0.6);
     this.plant('L', F.L[0], ANKLE + F.L[1], F.L[2], F.L[3], F.L[4]); this.plant('R', F.R[0], ANKLE + F.R[1], F.R[2], F.R[3], F.R[4], F.pole ? _d.set(F.pole[0], F.pole[1], F.pole[2]) : undefined);
     // eyes on the ball: watch it on to the bat, then follow it away
@@ -197,16 +202,41 @@ export class Human {
     this.neck.rotation.set(-0.1 - B[2] * 0.3, turn * 0.4, 0); this.head.rotation.set(-0.12 + down - (shot.action === 'loft' ? 0.25 : 0.05) * k, turn * 0.6, 0);
     this.elbow = B[4]; this.gripAt(S.hp, S.dir);
   }
-  // steer the stroke towards the ball: how far the middle of the bat has to move to meet it at p (world space)
-  aimAt(shot, p) {
-    sample(shot, HIT, _S); this.root.updateMatrixWorld(true); const b = this.root.worldToLocal(_c.copy(p)), c = THREE.MathUtils.clamp, up = _S.dir.y < -0.7;
-    b.sub(_S.hp).addScaledVector(_S.dir, -0.6); shot.ball = new THREE.Vector3(c(b.x, -0.22, 0.12), c(b.y, up ? -0.04 : -0.3, 0.3), c(b.z, up ? -0.22 : -0.08, 0.32));
+  // front leg into the line of a ball that is going to hit it
+  padTo(shot, p, F) { const P = shot.pad; if (!P) return; const k = THREE.MathUtils.smoothstep(p, 0.02, HIT - 0.06); F.L[0] += (P.fx - F.L[0]) * k; F.L[2] += (P.fz - F.L[2]) * k; F.L[1] *= 1 - k; F.L[4] *= 1 - k; F.L[3] += (1.25 - F.L[3]) * k; F.R[0] += Math.min(0, P.fx - 0.46 - F.R[0]) * k; F.hx += (P.fx - 0.23 - F.hx) * k * 0.8; F.hz += (P.fz - 0.06 - F.hz) * k * 0.55; }
+  // nearest part of the front leg to p (root space), pads included
+  legNear(p, out) {
+    const L = this.legs.L; let best = 9; this.root.updateMatrixWorld(true);
+    const A = this.root.worldToLocal(L.ft.getWorldPosition(new THREE.Vector3())), K = this.root.worldToLocal(L.kn.getWorldPosition(new THREE.Vector3())), H = this.root.worldToLocal(L.hp.getWorldPosition(new THREE.Vector3()));
+    for (const [a, b] of [[A, K], [K, H]]) for (let i = 0; i <= 10; i++) { _t.copy(a).lerp(b, i / 10); const d = Math.abs(_t.y - p.y) + _t.distanceTo(p) * 0.001; if (d < best) { best = d; out.copy(_t); } }
+    return out;
+  }
+  // Work out the step and the reach that put bat on ball. ball and pad are world points; miss is how far outside the ball the bat goes by
+  aimAt(shot, ball, miss, pad) {
+    const c = THREE.MathUtils.clamp, face = 0.055, near = new THREE.Vector3(), at = new THREE.Vector3(); this.root.updateMatrixWorld(true); shot.aim = shot.pad = null;
+    if (pad) { // foot first: the ball meets the front of the pad
+      const P = this.root.worldToLocal(pad.clone()); shot.pad = { fx: P.x - 0.21, fz: P.z };
+      const pose = () => { if (shot.leave) this.leave(HIT, shot); else this.swing(HIT, shot, 0); };
+      for (let i = 0; i < 6; i++) { pose(); this.legNear(P, near); shot.pad.fx = c(shot.pad.fx + (P.x - (shot.leave ? 0.2 : 0.23) - near.x), -0.5, 0.85); shot.pad.fz = c(shot.pad.fz + (P.z - near.z), -0.5, 0.75); }
+    }
+    if (shot.leave || !ball) return;
+    const to = this.root.worldToLocal(ball.clone()); to.x -= face * (this.root.scale.y > 0 ? 1 / this.size : 1); to.z += miss || 0;
+    // keep the stroke's own swing, but tilt the blade and bend the knees so the middle of the bat is at the ball's height
+    sample(shot, HIT, _S); const down = shot.kind === 'sweep' || shot.kind === 'ramp', n = _S.dir, hy = c(to.y - 0.6 * n.y, down ? 0.46 : 0.68, 1.36), dy = c((to.y - hy) / 0.6, -0.97, 0.9), k = Math.sqrt(1 - dy * dy) / Math.max(0.05, Math.hypot(n.x, n.z));
+    const dir = new THREE.Vector3(n.x * k, dy, n.z * k).normalize(), lim = pad ? 0.35 : 1, A = shot.aim = { dir, low: down ? 0 : c((0.84 - hy) * 0.9, 0, 0.16), sx: 0, sz: 0, y: hy - _S.hp.y };
+    A.sx = to.x - dir.x * 0.6 - _S.hp.x; A.sz = to.z - dir.z * 0.6 - _S.hp.z;
+    for (let i = 0; i < 9; i++) {
+      A.sx = c(A.sx, -0.75 * lim, 0.55 * lim); A.sz = c(A.sz, -0.65 * lim, 1 * lim); this.swing(HIT, shot, 0); this.root.updateMatrixWorld(true);
+      this.root.worldToLocal(this.bat.localToWorld(at.set(0, -0.6, 0))); if (at.distanceTo(to) < 0.006) break;
+      A.sx += to.x - at.x; A.sz += to.z - at.z; A.y = c(A.y + (to.y - at.y) * 0.7, -0.85, 0.7);
+    }
   }
   // shoulder arms: bat high and out of the way, front leg across
-  leave(p) {
+  leave(p, shot) {
     this.resetJoints(); const e = THREE.MathUtils.smoothstep(p, 0, 0.45), back = THREE.MathUtils.smoothstep(p, 1.6, 2.8), up = e * (1 - back * 0.6);
-    this.hips.position.set(0.1 * e, 0.86 - 0.02 * e, 0.04 * e); this.hips.rotation.set(0.22, 0.05 * e, 0); this.chest.rotation.set(0.13, 0.12 - 0.25 * up, 0);
-    this.plant('L', 0.2 + 0.24 * e, ANKLE + Math.sin(e * Math.PI) * 0.06, -0.02 + 0.12 * e, 0.35 + 0.35 * e); this.plant('R', -0.23, ANKLE, 0, -0.05);
+    const F = { hx: 0.1 * e, hz: 0.04 * e, L: [0.2 + 0.24 * e, Math.sin(e * Math.PI) * 0.06, -0.02 + 0.12 * e, 0.35 + 0.35 * e, 0], R: [-0.23, 0, 0, -0.05, 0] }; if (shot) this.padTo(shot, p, F);
+    this.hips.position.set(F.hx, 0.86 - 0.02 * e, F.hz); this.hips.rotation.set(0.22, 0.05 * e, 0); this.chest.rotation.set(0.13, 0.12 - 0.25 * up, 0);
+    this.plant('L', F.L[0], ANKLE + F.L[1], F.L[2], F.L[3], F.L[4]); this.plant('R', F.R[0], ANKLE, 0, -0.05);
     this.head.rotation.set(-0.1, 1.05 - 0.75 * THREE.MathUtils.smoothstep(p, 0.45, 1), 0); // watch it through to the keeper
     const q = -2.06 - 0.75 * up; this.gripAt(_p.set(-0.13 - 0.02 * up, 1.08 + 0.36 * up, 0.3 - 0.04 * up), _dir.set(Math.sin(q) * 0.94, -Math.cos(q), Math.sin(q) * 0.34));
   }
@@ -316,12 +346,12 @@ export class Human {
     const R = this.root, first = !this.shown; if (first) { this.shown = new Float32Array(N.length * 7); this.from = new Float32Array(N.length * 7); this.seen = { x: 0, z: 0, y: 0 }; this.fade = 1; this.turn = 0; }
     const S = this.seen, moved = Math.abs(R.position.x - S.x) + Math.abs(R.position.z - S.z) > 1.5;
     if (first || moved) this.fade = 1; // put somewhere new, nothing to ease from
-    else if (this.kind !== this.lastKind) { this.from.set(this.shown); this.fade = 0; let d = S.y - R.rotation.y; d -= Math.round(d / (Math.PI * 2)) * Math.PI * 2; this.turn = d * Math.sign(R.scale.x); }
+    else if (this.kind !== this.lastKind) { this.from.set(this.shown); this.fade = 0; _c.set(S.x - R.position.x, 0, S.z - R.position.z).applyQuaternion(_qa.copy(R.quaternion).invert()).divide(R.scale); if (_c.length() < 0.08) _c.set(0, 0, 0); this.ox = _c.x; this.oz = _c.z; let d = S.y - R.rotation.y; d -= Math.round(d / (Math.PI * 2)) * Math.PI * 2; this.turn = d * Math.sign(R.scale.x); }
     this.lastKind = this.kind; S.x = R.position.x; S.z = R.position.z; S.y = R.rotation.y;
     if (this.fade < 1) {
       this.fade = Math.min(1, this.fade + dt / (EASE[this.kind] || 0.2)); const e = this.fade * this.fade * (3 - 2 * this.fade), F = this.from;
       for (let i = 0, o = 0; i < N.length; i++, o += 7) {
-        const n = N[i], p = n.position; if (i === 0 || n === this.bat) { const c = Math.cos(this.turn), s = Math.sin(this.turn), x = F[o] * c + F[o + 2] * s, z = F[o + 2] * c - F[o] * s; p.set(x + (p.x - x) * e, F[o + 1] + (p.y - F[o + 1]) * e, z + (p.z - z) * e); }
+        const n = N[i], p = n.position; if (i === 0 || n === this.bat) { const c = Math.cos(this.turn), s = Math.sin(this.turn), x = F[o] * c + F[o + 2] * s, z = F[o + 2] * c - F[o] * s; const X = x + this.ox, Z = z + this.oz; p.set(X + (p.x - X) * e, F[o + 1] + (p.y - F[o + 1]) * e, Z + (p.z - Z) * e); }
         _qa.set(F[o + 3], F[o + 4], F[o + 5], F[o + 6]); if (i === 0 || n === this.bat) _qa.premultiply(_qy.setFromAxisAngle(_UP, this.turn)); n.quaternion.copy(_qa.slerp(n.quaternion, e));
       }
     }
