@@ -7,6 +7,7 @@ import * as C from './conditions.js';
 import * as M from './modes.js';
 import { recordMatch } from './stats.js';
 import { installManager } from './mgrui.js';
+import { VERSION, CHANGES } from './version.js';
 import { deliveryTypes, deliverySpeeds } from './physics.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -454,12 +455,16 @@ export class UI {
       h('p', { class: 'note' }, 'Graphics quality applies after reopening the app.'),
       this.sect('Backup', h('p', { class: 'note' }, 'Everything lives on this phone only. Clearing Safari data erases it, so keep a copy of the backup text somewhere safe.'), h('div', { class: 'btn-row' }, h('button', { class: 'btn', onclick: () => this.backupDialog() }, 'Copy backup'), h('button', { class: 'btn', onclick: () => this.restoreDialog() }, 'Restore'))),
       h('div', { class: 'section' }, h('h3', {}, 'About'),
-        h('p', { class: 'note' }, `CricMobile build ${__BUILD__ || 'dev'}`, h('br'), this.app.updateStatus),
-        h('button', { class: 'btn', onclick: async () => { const p = this.app.checkUpdate(); this.settingsScreen(); await p; if ($('#screens .about-mark')) this.settingsScreen(); } }, 'Check for updates')),
+        h('p', { class: 'note' }, `CricMobile ${VERSION}${__BUILD__ ? '' : ' (dev)'}`, h('br'), this.app.updateStatus),
+        h('div', { class: 'btn-row' }, h('button', { class: 'btn', onclick: () => this.whatsNew(true) }, "What's new"),
+        h('button', { class: 'btn', onclick: async () => { const p = this.app.checkUpdate(); this.settingsScreen(); await p; if ($('#screens .about-mark')) this.settingsScreen(); } }, 'Check for updates'))),
       h('span', { class: 'about-mark' }),
     ));
   }
 
+  whatsNew(all) {
+    this.modal(`What's new in ${VERSION}`, h('div', { class: 'help' }, (all ? CHANGES : CHANGES.slice(0, 1)).map((c, i) => [h('h3', {}, i ? `${c.v} · ${c.title}` : c.title), ...c.items.map(t => h('p', {}, t))]).flat()), [{ label: 'Got it', cls: 'gold' }], { cls: 'wide' });
+  }
   backupDialog() {
     const data = this.app.backup(); const ta = h('textarea', { class: 'ta', readonly: '' }); ta.value = data;
     this.modal('Backup', h('div', {}, h('p', { class: 'note' }, 'Teams, settings, career, tournaments and records in one piece of text.'), ta), [{ label: 'Copy', cls: 'gold', keep: true, fn: () => { ta.select(); const old = () => { try { document.execCommand('copy'); this.toast('Copied'); } catch (e) { this.toast('Select the text and copy it'); } }; if (navigator.clipboard) navigator.clipboard.writeText(data).then(() => this.toast('Copied'), old); else old(); } }, { label: 'Close' }], { cls: 'wide' });
@@ -492,7 +497,7 @@ export class UI {
     $('#sb-team').innerHTML = ''; $('#sb-team').append(this.teamBadge(bt, 30));
     if (practice) {
       $('#sb-score').textContent = R.score(practice.runs, practice.outs);
-      $('#sb-overs').textContent = `${practice.balls} balls`;
+      $('#sb-overs').textContent = `${practice.balls} ball${practice.balls === 1 ? '' : 's'}`;
       $('#sb-info').textContent = `NETS · 4s ${practice.f4} · 6s ${practice.s6} · SR ${practice.balls ? Math.round(practice.runs * 100 / practice.balls) : 0}`;
       const b = R.findPlayer(teams, inn.striker), bw = R.findPlayer(teams, inn.curBowler);
       $('#sb-bat1').innerHTML = `<b>● ${b.name}</b>`; $('#sb-bat2').textContent = '';

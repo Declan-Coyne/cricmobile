@@ -83,8 +83,8 @@ export function threatOf(info) {
   if (len < 0) L = 0.1;
   else if (len < 1.5) L = Math.abs(info.uStumps) < 0.2 ? 0.9 : 0.35;
   else if (len < 3) L = 0.35;
-  else if (len < 4.3) L = info.spin ? 0.8 : 0.7;
-  else if (len < 7.5) L = info.spin ? 0.6 : 1;
+  else if (len < 4.3) L = info.spin ? 0.68 : 0.7;
+  else if (len < 7.5) L = info.spin ? 0.55 : 1;
   else if (len < 9.5) L = 0.5;
   else L = (info.y > 1.2 && info.y < 1.9) ? 0.7 : 0.3;
   const u = info.u;
@@ -109,12 +109,12 @@ export function aiShot(m, batter, bowler, info, level = 'normal') {
   const userBowling = m.userTeam === curInn(m).bowl;
   const diff = userBowling ? (DIFF_AI_BAT[level] || 0) : 0;
   // leave?
-  const leaveP = m.format === 'TEST' ? 0.85 : m.format === 'ODI' ? 0.45 : 0.15;
-  if (u > 0.42 && !info.fullToss && !(info.len > 8.5 && A > 0.5) && Math.random() < leaveP * (1 - A * 0.5)) return { action: 'leave' };
+  const leaveP = m.format === 'TEST' ? 0.62 : m.format === 'ODI' ? 0.3 : 0.1;
+  if (u > 0.45 && !info.fullToss && !(info.len > 8.5 && A > 0.5) && Math.random() < leaveP * (1 - A * 0.5)) return { action: 'leave' };
   if (info.y > 1.55 && Math.random() < 0.6 - A * 0.3) return { action: 'leave' }; // duck the bouncer
   // shot choice
   const goodBall = T > 0.62;
-  let attackP = clamp(A * (1.35 - T), 0.03, 0.97);
+  let attackP = clamp(A * ((m.format === 'T20' ? 1.38 : 1.57) - T) + Math.max(0, 0.6 - T) * 0.8 + (m.format === 'TEST' ? 0.09 : 0), 0.03, 0.97);
   if (info.fullToss || (info.len > 1.4 && info.len < 3 && Math.abs(u) < 0.6) || (info.len > 8.5 && info.y < 1.3)) attackP += 0.25;
   let action = Math.random() < attackP ? 'drive' : 'defend';
   if (action === 'drive') {
@@ -123,15 +123,17 @@ export function aiShot(m, batter, bowler, info, level = 'normal') {
     if (m.format === 'TEST') loftP *= 0.25;
     if (Math.random() < loftP) action = 'loft';
   }
-  let theta = naturalAngle(u, info.y) + gauss() * 0.3;
+  // look for ones when not attacking
+  const soft = action === 'defend' && Math.random() < (m.format === 'TEST' ? 0.38 : m.format === 'ODI' ? 0.65 : 0.6) * (1.25 - T * 0.5); if (soft) action = 'drive';
+  let theta = pickGap(naturalAngle(u, info.y), info.field, batter.batSkill, info.spin ? 0.65 : 0.45);
   if (action === 'defend') theta = clamp(u * 0.9, -0.6, 0.6);
   // sweep the slow bowlers now and then
   if (info.spin && action !== 'defend' && info.len > 1.5 && info.len < 5 && u > -0.4 && u < 0.4 && Math.random() < 0.24) { action = 'sweep'; theta = Math.random() < 0.85 ? -rnd(1.2, 1.9) : rnd(1.3, 1.9); }
   // quality
   let mu = 0.72 + 0.34 * (batter.batSkill - 75) / 25 - 0.42 * (T - 0.5) - 0.1 * (bowler.bowlSkill - 80) / 20 + diff;
-  if (action === 'loft') mu -= 0.06 + (goodBall ? 0.1 : 0);
+  if (action === 'loft') mu -= 0.15 + (goodBall ? 0.1 : 0);
   mu -= info.surprise || 0; // change of pace
-  if (action === 'defend') mu += 0.18;
+  if (action === 'defend') mu += 0.18; else if (soft) mu += 0.1;
   const bs = curInn(m).bs[batter.id];
   if (bs && bs.b < 8) mu -= 0.05; // not set yet
   if (bs && bs.b > 40) mu += 0.04;
@@ -139,10 +141,19 @@ export function aiShot(m, batter, bowler, info, level = 'normal') {
   // sometimes simply beaten: good balls and lesser batters
   if (Math.random() < 0.012 + 0.07 * T * T * (1.25 - batter.batSkill / 100) + (action === 'defend' ? 0 : 0.012)) q = 0.05;
   // a good ball in the channel can take the outside edge
-  const nickP = (0.018 + 0.078 * T * T) * (u > 0.02 && u < 0.6 ? 1 : 0.25) * (2.6 - batter.batSkill / 50) * (m.format === 'TEST' ? 1.4 : m.format === 'ODI' ? 0.85 : 0.7) * (info.spin ? 0.7 : 1) * (userBowling ? NICK_LEVEL[level] || 1 : 1);
+  const nickP = (0.018 + 0.1 * T * T) * (u > 0.02 && u < 0.6 ? 1 : 0.25) * (2.6 - batter.batSkill / 50) * (m.format === 'TEST' ? 1.05 : m.format === 'ODI' ? 0.95 : 1.15) * (info.spin ? 0.7 : 1) * (userBowling ? NICK_LEVEL[level] || 1 : 1);
   const nick = q > 0.12 && action !== 'sweep' && Math.random() < nickP;
   if (nick) q = rnd(0.13, 0.26);
-  return { action, theta, q, late: nick || Math.random() < 0.6, nick };
+  return { action, soft, theta, q, late: nick || Math.random() < 0.6, nick };
+}
+
+// Aim near the natural line for the ball, leaning towards the space between fielders. field: their angles, off-positive
+function pickGap(tn, field, skill, spread) {
+  const near = t => Math.min(0.4, ...field.map(f => Math.abs(Math.atan2(Math.sin(f - t), Math.cos(f - t)))));
+  if (!field) return tn + gauss() * 0.3;
+  let best = tn, bs = -1; const looks = skill > 70 ? 4 : 2;
+  for (let i = 0; i < looks; i++) { const t = tn + gauss() * spread, v = near(t) + Math.random() * 0.12; if (v > bs) { bs = v; best = t; } }
+  return best;
 }
 
 // ---------- Quick simulation of a ball ----------

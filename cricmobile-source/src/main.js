@@ -20,23 +20,24 @@ async function checkForUpdate(app) {
     stage = 'version check'; step('Checking for updates…');
     const r = await CapacitorHttp.get({ url: UPDATE_BASE + 'version.json', responseType: 'text' });
     if (r.status !== 200) throw new Error('HTTP ' + r.status);
-    const info = typeof r.data === 'string' ? JSON.parse(r.data) : r.data, build = +info.build;
-    if (!(build > __BUILD__)) return step(`Up to date (latest is build ${build})`);
+    const info = typeof r.data === 'string' ? JSON.parse(r.data) : r.data, build = +info.build, name = info.version || 'build ' + build;
+    if (!(build > __BUILD__)) return step(`Up to date (latest is ${name})`);
     const version = '1.0.' + build;
-    stage = 'download'; step(`Downloading build ${build}…`);
+    stage = 'download'; step(`Downloading ${name}…`);
     const have = (await CapacitorUpdater.list()).bundles.find(x => x.version === version && x.status !== 'error');
     const bundle = have || await CapacitorUpdater.download({ url: `https://github.com/Declan-Coyne/cricmobile/releases/download/build-${build}/bundle.zip`, version, checksum: info.checksum }); // SHA-256 of the zip, required by the updater
     stage = 'install';
     if (app.game.m) { // mid-match: don't reload under the player, install on next launch
       await CapacitorUpdater.next({ id: bundle.id });
-      step(`Build ${build} downloaded · close and reopen the app to play it`);
-      app.ui.toast('Update downloaded · close and reopen CricMobile to play it', 4000);
+      step(`${name} downloaded · close and reopen the app to play it`);
+      app.ui.toast(`Update ${name} downloaded · close and reopen CricMobile to play it`, 4000);
     } else {
-      step(`Installing build ${build}…`);
+      step(`Installing ${name}…`);
       await CapacitorUpdater.set({ id: bundle.id }); // reloads the app straight into the new build
     }
   } catch (e) { console.warn('update failed', e); step(`Update failed at ${stage}: ${(e && e.message) || e}`); } // keep playing the current build
 }
+import { VERSION } from './version.js';
 import { emptyStats } from './stats.js';
 import { attach } from './manager.js';
 import { setDetail } from './body.js';
@@ -62,8 +63,9 @@ class App {
     this.initRenderer();
     this.stadium = new Stadium(this.scene, this.settings.quality);
     this.ui = new UI(this);
-    this.game = new Game({ renderer: this.renderer, scene: this.scene, camera: this.camera, stadium: this.stadium, audio: this.audio, ui: this.ui, settings: this.settings, getTeams: () => this.teams, save: () => this.saveMatch() });
+    this.game = new Game({ renderer: this.renderer, scene: this.scene, camera: this.camera, stadium: this.stadium, audio: this.audio, ui: this.ui, settings: this.settings, getTeams: () => this.teams, save: () => this.saveMatch(), saveSettings: () => this.saveSettings() });
     this.ui.mainMenu();
+    if (LS.get('cm_seen', '') !== VERSION) { if (LS.get('cm_settings', null) || this.stats.matches) this.ui.whatsNew(); LS.set('cm_seen', VERSION); } // not for brand new players
     this.last = performance.now();
     this.renderer.setAnimationLoop(() => this.frame());
     document.addEventListener('visibilitychange', () => { if (document.hidden) { this.audio.sleep(); this.saveMatch(); } else this.audio.wake(); });

@@ -48,10 +48,20 @@ export class Game {
     this.zones = this.makeZones(); this.scene.add(this.zones); this.zones.visible = false;
     this.umpires = [this.makeUmpire(), this.makeUmpire()];
     this.umpires.forEach(u => this.scene.add(u.root));
-    this.fieldPreset = 'Balanced';
     this.speedMul = 1;
     this.fx = new FX(this.scene); this.rec = new Recorder(); this.clips = [];
     this.stadium.onBreak = (end, x, speed) => { this.rec.event({ k: 'stumps', end, x, speed }); if (this.stadium.led) this.fx.bails(end ? -PITCH : 0); };
+  }
+
+  // the chosen field is kept between matches, one for pace and one for spin
+  get fieldPreset() { return (this.settings.fields || {})[this.spin ? 'spin' : 'pace'] || 'Balanced'; }
+  set fieldPreset(k) { (this.settings.fields = this.settings.fields || {})[this.spin ? 'spin' : 'pace'] = k; this.saveSettings(); }
+
+  // where this bowler's last six balls pitched: white dot ball, blue runs, orange boundary, red wicket
+  showLanded(on) {
+    const L = on ? (this.landed || {})[this.bowler.id] || [] : [];
+    if (!this.landMarks) this.landMarks = Array.from({ length: 6 }, () => { const m = new THREE.Mesh(new THREE.CircleGeometry(0.09, 14), new THREE.MeshBasicMaterial({ toneMapped: false, fog: false, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -16 })); m.rotation.x = -Math.PI / 2; m.scale.y = 1.6; m.position.y = 0.018; this.scene.add(m); return m; });
+    this.landMarks.forEach((m, i) => { const b = L[i]; m.visible = !!b; if (b) { m.position.x = b.x; m.position.z = b.z; m.material.color.set(b.col); m.material.opacity = 0.65 + 0.35 * (i + 1) / L.length; } });
   }
 
   makeMarker(col, r) {
@@ -106,6 +116,7 @@ export class Game {
 
   // ---------- match control ----------
   startMatch(m) {
+    this.landed = {};
     this.paceSeen = null;
     this.m = m; this.practice = null;
     this.clearHumans();
@@ -132,14 +143,14 @@ export class Game {
     R.startInnings(fake, 0);
     R.setBowler(fake, cfg.bowler);
     this.m = fake;
-    this.practice = { ...cfg, runs: 0, balls: 0, outs: 0, f4: 0, s6: 0, log: [] };
+    this.landed = {}; this.practice = { ...cfg, runs: 0, balls: 0, outs: 0, f4: 0, s6: 0, log: [] };
     this.clearHumans();
     this._light = null; this.applyConditions();
     this.ballMesh.material.color.set('#f6f6f6');
     this.ui.showHUD(true);
     this.nextBall();
   }
-  stop() { this.endReview(); this.replay = null; this.cut = null; this.ui.liveUI(null); this.paused = false; this.phase = 'idle'; this.m = null; this.practice = null; this.clearHumans(); this.ballMesh.visible = false; this.ballShadow.visible = false; this.trail.visible = false; this.target.visible = false; this.zones.visible = false; this.ui.hideControls(); }
+  stop() { if (this.bowler) this.showLanded(false); this.endReview(); this.replay = null; this.cut = null; this.ui.liveUI(null); this.paused = false; this.phase = 'idle'; this.m = null; this.practice = null; this.clearHumans(); this.ballMesh.visible = false; this.ballShadow.visible = false; this.trail.visible = false; this.target.visible = false; this.zones.visible = false; this.ui.hideControls(); }
 
   userRole() {
     const inn = R.curInn(this.m), f = this.m.focus;
@@ -285,7 +296,7 @@ export class Game {
     else this.stadium.drawBoard({ l1: 'NETS', l2: R.score(this.practice.runs, this.practice.outs), l3: `${this.practice.balls} balls` });
 
     this.t0 = this.time;
-    const role = this.userRole();
+    const role = this.userRole(); this.showLanded(role === 'bowl');
     if (role === 'bowl') {
       this.phase = 'aim';
       this.updateTargetMarker();
@@ -340,7 +351,7 @@ export class Game {
   // user pressed BOWL
   startRunUp() {
     if (this.phase !== 'aim') return;
-    this.phase = 'runup'; this.t0 = this.time;
+    this.phase = 'runup'; this.t0 = this.time; this.showLanded(false);
     this.target.visible = true;
     this.meter = { v: 0, dir: 1, locked: null, speed: METER_SPEED[this.diffBowl()] || 1 };
     this.ui.showMeter(true);
@@ -473,7 +484,7 @@ export class Game {
     if (role !== 'bat') {
       const c = sim.cross.contact;
       if (c) {
-        const info = { ...this.ballInfo(pl, sim), surprise: this.paceSurprise(pl.kmh) };
+        const info = { ...this.ballInfo(pl, sim), surprise: this.paceSurprise(pl.kmh), field: this.fielders.map(f => Math.atan2(f.home.x * this.s, -f.home.z)) };
         this.aiShot = AI.aiShot(m, this.striker, this.bowler, info, this.diffBowl());
       } else this.aiShot = { action: 'leave' };
     } else this.aiShot = null;
@@ -574,33 +585,22 @@ export class Game {
   resolveContact(tr, p) {
     this.resolved = true;
     const b = this.ball, sim = b.sim, c = sim.cross.contact, s = this.s;
-    let q, action, theta, late, nick;
+    let q, action, theta, late, nick, soft;
     const uC = c.x * s, yC = c.y;
     if (tr.ai) {
-      ({ q, action, theta, late, nick } = this.aiShot);
+      ({ q, action, theta, late, nick, soft } = this.aiShot);
     } else {
       action = this.swipe.action; theta = this.swipe.theta;
-      const a = Math.abs(tr.dtE), w = tr.w;
-      let tf; let lab;
-      if (a < w) { tf = 1; lab = ['PERFECT', 'good']; }
-      else if (a < 2.5 * w) { tf = 0.78 - (a - w) / (1.5 * w) * 0.2; lab = [tr.dtE < 0 ? 'SLIGHTLY EARLY' : 'SLIGHTLY LATE', 'ok']; }
-      else if (a < 4.5 * w) { tf = 0.35 - (a - 2.5 * w) / (2 * w) * 0.2; lab = [tr.dtE < 0 ? 'EARLY' : 'LATE', 'bad']; }
-      else { tf = 0; lab = [tr.dtE < 0 ? 'TOO EARLY' : 'TOO LATE', 'bad']; }
-      const suit = P.suitability(theta, uC, yC, action, b.pl);
-      const thr = AI.threatOf(this.ballInfo(b.pl, sim));
-      q = tf * (0.5 + 0.5 * suit) + (this.striker.batSkill - 75) / 220 - (thr - 0.5) * 0.12 + P.gauss() * 0.04;
-      if (tf >= 0.75 && suit > 0.7) q = Math.max(q, 0.55);
-      if (action === 'loft') q -= Math.max(0, thr - 0.45) * 0.3;
-      if (tf === 0) q = 0;
-      if (action === 'defend' && tf > 0.2) q = Math.max(q, 0.35);
-      q = P.clamp(q, 0, 1);
+      const suit = P.suitability(theta, uC, yC, action, b.pl), early = tr.dtE < 0, r = P.userQuality({ a: Math.abs(tr.dtE), w: tr.w, suit, thr: AI.threatOf(this.ballInfo(b.pl, sim)), bat: this.striker.batSkill, action });
+      q = r.q; nick = r.nick;
+      const lab = { PERFECT: ['PERFECT', 'good'], GOOD: [early ? 'GOOD · A TOUCH EARLY' : 'GOOD · A TOUCH LATE', 'good'], SLIGHTLY: [early ? 'SLIGHTLY EARLY' : 'SLIGHTLY LATE', 'ok'], BAD: [early ? 'EARLY' : 'LATE', 'bad'], TOO: [early ? 'TOO EARLY' : 'TOO LATE', 'bad'] }[r.label];
       late = tr.dtE > 0;
       this.ui.timing(lab[0], lab[1]);
-      if (suit < 0.5 && tf > 0.3) this.ui.timing(lab[0] + ' · POOR SHOT CHOICE', 'bad');
+      if (suit < 0.5 && r.label !== 'BAD' && r.label !== 'TOO') this.ui.timing(lab[0] + ' · POOR SHOT CHOICE', 'bad');
     }
     // reach check
     if (Math.abs(uC - 0.05) > 1.05 && action !== 'leave') q = Math.min(q, 0.1);
-    const res = P.resolveContact({ action, theta, q, late, nick, ballV: { x: c.vx, y: c.vy, z: c.vz }, offSign: s, batSkill: this.striker.batSkill });
+    const res = P.resolveContact({ action, theta, q, late, nick, soft, ballV: { x: c.vx, y: c.vy, z: c.vz }, offSign: s, batSkill: this.striker.batSkill });
     if (res.kind === 'miss') { return; }
     if (res.kind === 'edge' && res.inside) {
       // inside edge onto pad / stumps
@@ -1161,6 +1161,7 @@ export class Game {
 
   addMeta(o) {
     const b = this.ball; if (!b || (o.extra && o.extra.type === 'wd')) return;
+    if (b.sim.bounce) { const L = this.landed[this.bowler.id] || (this.landed[this.bowler.id] = []); L.push({ x: b.sim.bounce.x, z: b.sim.bounce.z, col: o.wicket ? '#ff4d63' : o.boundary ? '#ff8a00' : o.runs ? '#5aa7ff' : '#ffffff' }); if (L.length > 6) L.shift(); }
     const u = b.sim.bounce ? b.sim.bounce.x * this.s : b.pl.u; let th = 0, d = 0;
     if (this.lastShot && this.hit) { const f = this.field; const e = f && f.kind !== 'boundary' && f.p ? f.p : this.hit.samples[this.hit.samples.length - 1]; d = Math.round(Math.hypot(e.x, e.z)); th = +Math.atan2(e.x * this.s, -e.z).toFixed(2); }
     o.meta = { th, d, len: +b.pl.len.toFixed(1), u: +u.toFixed(2) };
