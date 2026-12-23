@@ -205,6 +205,25 @@ export function suitability(thetaS, ballU, ballY, action, info) {
   return clamp(1 - Math.max(0, m - 0.45) / 1.6, 0.15, 1);
 }
 
+// How well the player's own swing met the ball. a: timing error (s), w: timing window (s), thr: how good the ball was.
+export function userQuality({ a, w, suit, thr, bat, action }) {
+  const k = a / w; let tf, label;
+  if (k < 0.4) { tf = 1; label = 'PERFECT'; }
+  else if (k < 1) { tf = 1 - (k - 0.4) / 0.6 * 0.2; label = 'GOOD'; }
+  else if (k < 2.5) { tf = 0.78 - (k - 1) / 1.5 * 0.2; label = 'SLIGHTLY'; }
+  else if (k < 4.5) { tf = 0.35 - (k - 2.5) / 2 * 0.2; label = 'BAD'; }
+  else { tf = 0; label = 'TOO'; }
+  let q = tf * (0.5 + 0.5 * suit) + (bat - 75) / 220 - 0.04 - thr * 0.3 + gauss() * 0.05;
+  if (tf >= 0.75 && suit > 0.7) q = Math.max(q, 0.4);
+  if (action === 'loft') q -= Math.max(0, thr - 0.45) * 0.3;
+  if (tf === 0) q = 0;
+  if (action === 'defend' && tf > 0.2) q = Math.max(q, 0.35);
+  // going hard at a very good ball without quite middling it can find the edge
+  const risk = tf && action !== 'defend' && action !== 'sweep' ? Math.max(0, thr - 0.55) * clamp(k + 0.1, 0, 1.6) * 0.24 : 0;
+  const nick = Math.random() < risk; if (nick) q = rnd(0.13, 0.26);
+  return { q: clamp(q, 0, 1), nick, label };
+}
+
 // Convert shot to initial ball velocity.  Returns { kind:'miss'|'edge'|'hit', v, inside }
 export function resolveContact(o) {
   // o: { action, theta, q, late(bool), ballV:{x,y,z}, offSign, batSkill, power }
@@ -235,14 +254,15 @@ export function resolveContact(o) {
   const theta = o.theta + gauss() * (1 - q) * 0.45;
   let speed, up;
   if (o.action === 'defend') { speed = 2.5 + 4 * q; up = -0.15; }
+  else if (o.soft) { speed = 9 + 8 * q * rnd(0.7, 1.2); up = -0.1; } // worked into a gap for one
   else if (o.action === 'drive') {
-    speed = 15 + 20 * q + (pow - 0.75) * 9 + ballSpeed * 0.12;
+    speed = 9 + 22 * q * rnd(0.7, 1.12) + (pow - 0.75) * 9 + ballSpeed * 0.1;
     up = -0.07 + (1 - q) * (1 - q) * rnd(0, 0.55) + (Math.random() < 0.06 ? 0.08 : 0);
   } else if (o.action === 'sweep') {
     speed = 13 + 15 * q + (pow - 0.75) * 8 + ballSpeed * 0.1;
     up = Math.abs(o.theta) > 2.5 ? 0.62 + rnd(-0.1, 0.12) : 0.02 + (1 - q) * rnd(0, 0.6) + (Math.random() < 0.12 ? 0.35 : 0);
   } else {
-    speed = 17 + 23 * q + (pow - 0.75) * 12 + ballSpeed * 0.08;
+    speed = 21 + 21 * q * rnd(0.8, 1.05) + (pow - 0.75) * 12 + ballSpeed * 0.07;
     up = 0.4 + (1 - q) * rnd(0.15, 0.75);
   }
   speed = Math.max(3, speed);
@@ -306,8 +326,8 @@ export function planFielding(hit, fielders) {
       if (b.y > 3.0) continue;
       if (slip && b.air && Math.abs(b.x - wk.x) < Math.abs(b.x - f.x)) continue; // the keeper's catch
       const reach = f.keeper ? (up && b.t < 0.6 ? 0.3 : 1.6) : 1.25, d = Math.hypot(b.x - f.x, b.z - f.z);
-      const need = Math.max(0, d - reach);
-      const avail = Math.max(0, b.t - react) * f.speed;
+      const low = !b.air && !f.keeper, need = Math.max(0, d - (low ? 0.95 : reach));
+      const avail = Math.max(0, b.t - (low ? 0.45 : react)) * f.speed * (b.air ? 0.9 : 1);
       if (need > avail) continue;
       // ball speed here
       const a = S[i - 1];
@@ -316,7 +336,7 @@ export function planFielding(hit, fielders) {
       if (b.air && b.y > 0.12) {
         if (b.y > 2.6 && !f.keeper) continue;
         // catch chance
-        let pc = 0.93 + (f.fld - 78) / 150 - Math.max(0, bs - 18) * 0.012 - effort * 0.22 - (need > 0.6 ? 0.08 : 0);
+        let pc = 0.93 + (f.fld - 78) / 150 - Math.max(0, bs - 18) * 0.012 - effort * effort * 0.3 - (need > 0.6 ? 0.08 : 0);
         if (b.y < 0.35) pc -= 0.18;
         if (f.keeper) pc += 0.04; else if (cordon) pc += 0.1; // slips are specialists
         pc = clamp(pc, 0.08, 0.98);
@@ -378,9 +398,9 @@ export function planRuns(field, opts) {
     const tArr = Math.min(arrive(0), arrive(1));
     const slack = tArr - cum[n];
     if (slack > 0.22) runs = n;
-    else if (slack > -0.25 && Math.random() < opts.aggression * 0.16 && n <= 3) {
+    else if (slack > -0.25 && Math.random() < opts.aggression * 0.09 && n <= 3) {
       // risky run
-      const out = slack + gauss() * 0.2 < -0.06;
+      const out = slack + gauss() * 0.15 < -0.12;
       if (out) return { runs: n - 1, runOut: true, tOut: tArr, cum, pick, throwSpeed, endIdx: arrive(0) < arrive(1) ? 0 : 1 };
       runs = n; break;
     } else break;

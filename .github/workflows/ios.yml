@@ -18,6 +18,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Read version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -e "import('./src/version.js').then(m => console.log(m.VERSION))")
+          echo "$VERSION" | grep -Eq '^1\.[0-9]+\.[0-9]+$' || { echo "::error::Version must look like 1.X.Y, got '$VERSION'"; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          LAST=$(gh release view --repo "$GITHUB_REPOSITORY" --json name -q .name || true)
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ "$LAST" = "CricMobile $VERSION" ]; then echo "::error::$VERSION is already released. Add a new entry to src/version.js"; exit 1; fi
       - name: Build game
         run: |
           npm ci
@@ -34,7 +43,7 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations array" -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationPortrait" $plist
           /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations~ipad" $plist || true
           /usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreen bool true" $plist || true
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_VERSION" $plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_VERSION" -c "Set :CFBundleShortVersionString $VERSION" $plist
       - name: Build unsigned IPA
         working-directory: cricmobile-source/ios/App
         run: |
@@ -51,5 +60,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd www && zip -qr ../bundle.zip .)
-          echo "{\"build\": $BUILD_VERSION, \"checksum\": \"$(shasum -a 256 bundle.zip | cut -d' ' -f1)\"}" > version.json
-          gh release create "build-$BUILD_VERSION" bundle.zip version.json ios/App/CricMobile.ipa --title "Build $BUILD_VERSION" --notes "Game update $BUILD_VERSION" --latest
+          # installed apps look for the build-N tag, so it stays; people see the version
+          echo "{\"build\": $BUILD_VERSION, \"version\": \"$VERSION\", \"checksum\": \"$(shasum -a 256 bundle.zip | cut -d' ' -f1)\"}" > version.json
+          gh release create "build-$BUILD_VERSION" bundle.zip version.json ios/App/CricMobile.ipa --title "CricMobile $VERSION" --notes "$(node -e "import('./src/version.js').then(m => console.log(m.CHANGES[0].items.map(t => '- ' + t).join('\n')))")" --latest

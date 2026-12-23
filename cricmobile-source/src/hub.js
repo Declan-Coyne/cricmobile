@@ -249,7 +249,7 @@ export function installHub(UI, h) {
       const v = (this._rv = this._rv || new THREE.Vector3()).copy(pos).project(cam); const x = Math.max(70, Math.min(innerWidth - 70, (v.x + 1) / 2 * innerWidth)), y = Math.max(230, Math.min(innerHeight - 190, (1 - v.y) / 2 * innerHeight));
       e.style.display = 'block'; e.style.transform = `translate(${x}px,${y}px)`; e.firstChild.style.transform = `scale(${1 + k * 2.4})`;
     },
-    shotLabel(n) { this.timing2 = n; const e = $('#shot'); e.textContent = n; e.className = 'show'; clearTimeout(this._sl); this._sl = setTimeout(() => e.className = '', 1500); },
+    shotLabel(n) { n = n[0].toUpperCase() + n.slice(1); this.timing2 = n; const e = $('#shot'); e.textContent = n; e.className = 'show'; clearTimeout(this._sl); this._sl = setTimeout(() => e.className = '', 1500); },
     commentary(t) { const e = $('#com'); e.textContent = t; e.className = 'show'; clearTimeout(this._cm); this._cm = setTimeout(() => e.className = '', 4200); },
     replayTag(clip) { const e = $('#rtag'); if (!e) return; e.innerHTML = ''; e.className = clip ? 'show' : ''; $('#hud').classList.toggle('cine', !!clip); if (clip) e.append(h('b', {}, 'REPLAY'), h('span', {}, clip.title), h('small', {}, 'Tap to skip')); },
     milestone(big, sub) { const e = $('#mile'); if (!e) return; e.innerHTML = ''; e.className = big ? 'show' : ''; $('#hud').classList.toggle('cine', !!big); if (big) e.append(h('b', {}, big), h('span', {}, sub)); },
