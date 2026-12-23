@@ -49,7 +49,6 @@ export class Game {
     this.umpires = [this.makeUmpire(), this.makeUmpire()];
     this.umpires.forEach(u => this.scene.add(u.root));
     this.fieldPreset = 'Balanced';
-    this.deliveryType = 'stock';
     this.speedMul = 1;
     this.fx = new FX(this.scene); this.rec = new Recorder(); this.clips = [];
     this.stadium.onBreak = (end, x, speed) => { this.rec.event({ k: 'stumps', end, x, speed }); if (this.stadium.led) this.fx.bails(end ? -PITCH : 0); };
@@ -107,6 +106,7 @@ export class Game {
 
   // ---------- match control ----------
   startMatch(m) {
+    this.paceSeen = null;
     this.m = m; this.practice = null;
     this.clearHumans();
     const teams = this.getTeams();
@@ -315,10 +315,10 @@ export class Game {
     this.rec.start(L.map(([key, h]) => ({ key, h }))); this.rec.mark('side', this.s);
   }
 
-  // Each bowler keeps their own marker and side of the wicket for the whole match (saved with it)
+  // Each bowler keeps their own marker, side of the wicket, ball and speed for the whole match (saved with it)
   plan() {
     const all = this.m.plans || (this.m.plans = {}), id = this.bowler.id;
-    return all[id] || (all[id] = { u: 0.15, len: this.spin ? 4.6 : 6.2, round: false });
+    return all[id] || (all[id] = { u: 0.15, len: this.spin ? 4.6 : 6.2, round: false, type: 'stock', speed: 'normal' });
   }
   updateTargetMarker() { const a = this.plan(); this.target.position.set(a.u * this.s, 0.02, -a.len); }
   // Drag anywhere: the marker moves with the finger instead of jumping under it. fx, fy = share of the screen width moved.
@@ -331,7 +331,11 @@ export class Game {
     const { u, len } = this.plan();
     return (len < 1.6 ? 'Yorker' : len < 4 ? 'Full' : len < 7.5 ? 'Good length' : len < 9.5 ? 'Short' : 'Bouncer') + ' · ' + (u > 0.75 ? 'wide of off' : u > 0.14 ? 'outside off' : u > -0.14 ? 'at the stumps' : 'down leg');
   }
-  setDeliveryType(t) { this.deliveryType = t; }
+  // Batters settle to a bowler's recent pace, so a change of speed upsets their timing and loses its bite if overused
+  paceSurprise(kmh) {
+    const all = this.paceSeen || (this.paceSeen = {}), id = this.bowler.id, was = all[id]; all[id] = was ? was * 0.65 + kmh * 0.35 : kmh;
+    return was ? P.clamp((Math.abs(kmh / was - 1) - 0.04) * 0.75, 0, 0.1) : 0;
+  }
 
   // user pressed BOWL
   startRunUp() {
@@ -382,6 +386,7 @@ export class Game {
     }
     if ((this.phase === 'flight' || this.phase === 'live' || this.phase === 'dead') && this.ballMesh.visible) this.rec.tick(sdt, this.ballMesh.position);
     this.updateMeter(dt);
+    this.ui.miniField(this);
     this.updateCamera(dt);
     this.stadium.update(t, dt);
   }
@@ -435,9 +440,9 @@ export class Game {
   release() {
     const m = this.m, inn = R.curInn(m);
     const role = this.userRole();
-    let type, target, err, pace = 1, noBall = false;
+    let type, speed, target, err, pace = 1, noBall = false;
     if (role === 'bowl') {
-      type = this.deliveryType; target = { ...this.plan() };
+      const a = this.plan(); type = a.type; speed = a.speed; target = { u: a.u, len: a.len };
       const v = this.meter && this.meter.locked != null ? this.meter.locked : (0.5 + (Math.random() < 0.5 ? -1 : 1) * 0.45);
       err = Math.min(1, Math.abs(v - 0.5) / 0.45);
       if (this.meter && this.meter.locked == null) err = Math.max(err, 0.8);
@@ -447,13 +452,13 @@ export class Game {
       this.meter = null;
       this.ui.timing(err < 0.12 ? 'PERFECT DELIVERY' : err < 0.4 ? 'GOOD' : err < 0.75 ? 'LOOSE' : 'WAYWARD', err < 0.12 ? 'good' : err < 0.4 ? 'ok' : 'bad');
     } else {
-      type = this.aiDel.type; target = this.aiDel.target;
+      type = this.aiDel.type; speed = this.aiDel.speed; target = this.aiDel.target;
       err = AI_BOWL_ERR[this.diffBat()] ?? 0.35;
       if (role !== 'bat') err = 0.35;
       noBall = Math.random() < 0.006;
     }
     const ballAge = inn.balls / 6 % 80;
-    const pl = P.planDelivery({ style: this.bowler.style, bowlSkill: this.bowler.bowlSkill, bowlHand: this.bowler.bowlHand, type, target, offSign: this.s, err, pace, ballAge, round: this.isRound, mods: C.matchMods(m), stamina: C.stamina(m, this.bowler.id, this.bowler.style) });
+    const pl = P.planDelivery({ style: this.bowler.style, bowlSkill: this.bowler.bowlSkill, bowlHand: this.bowler.bowlHand, type, speed, target, offSign: this.s, err, pace, ballAge, round: this.isRound, mods: C.matchMods(m), stamina: C.stamina(m, this.bowler.id, this.bowler.style) });
     this.shotRecorder();
     // release from bowler's hand position
     const hp = new THREE.Vector3(); this.hBowler.root.updateMatrixWorld(true); this.hBowler.handWorld('R', hp);
@@ -468,7 +473,7 @@ export class Game {
     if (role !== 'bat') {
       const c = sim.cross.contact;
       if (c) {
-        const info = this.ballInfo(pl, sim);
+        const info = { ...this.ballInfo(pl, sim), surprise: this.paceSurprise(pl.kmh) };
         this.aiShot = AI.aiShot(m, this.striker, this.bowler, info, this.diffBowl());
       } else this.aiShot = { action: 'leave' };
     } else this.aiShot = null;
@@ -712,7 +717,7 @@ export class Game {
     this.animateFielders(T);
     // runners
     this.animateRunners(T);
-    if (this.userRole() === 'bat') this.ui.runPanel(this.liveEnd == null && f.kind !== 'catch' && f.kind !== 'playedOn' && f.kind !== 'boundary' ? this.runView(T) : null);
+    if (this.userRole() === 'bat') this.ui.runPanel(f.kind === 'playedOn' || this.boundaryDone || (f.kind === 'catch' && T >= f.t) ? null : this.runView(T)); // up for as long as there is running to do
     // completion
     if (this.liveEnd == null) {
       let end = null;
@@ -1048,6 +1053,7 @@ export class Game {
   }
 
   finishBall() {
+    this.ui.runPanel(null);
     const f = this.field; const b = this.ball;
     const o = { runs: 0, extra: null, boundary: 0, wicket: null };
     let banner = null, kind = 'info';

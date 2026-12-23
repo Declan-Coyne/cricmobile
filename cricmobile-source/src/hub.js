@@ -6,7 +6,7 @@ import * as SR from './series.js';
 import * as C from './conditions.js';
 import { ACHIEVEMENTS, matchTotals } from './stats.js';
 import { ROLE_NAMES, STYLE_NAMES, styleHand } from './data.js';
-import { FIELD_PRESETS, FIELD_SPOTS, spotAt, fieldPositions, posLabel, nearestPos, outsideRing, PITCH, FIELD_CZ, BOUNDARY_R, BALL_R } from './physics.js';
+import { FIELD_PRESETS, FIELD_GROUPS, FIELD_SPOTS, spotAt, fieldPositions, posLabel, nearestPos, outsideRing, PITCH, FIELD_CZ, BOUNDARY_R, BALL_R } from './physics.js';
 
 const $ = s => document.querySelector(s);
 const FM = { T20: 'T20', ODI: 'ODI', TEST: 'Test' };
@@ -147,8 +147,9 @@ export function installHub(UI, h) {
     fieldMenu(done) {
       const g = this.game, st = this.app.settings; st.customFields = st.customFields || {};
       const lim = C.fieldLimit(g.m); const mini = (k) => { const cf = st.customFields[k]; const pos = cf ? cf.map(([u, z]) => ({ x: u, z })) : fieldPositions(g.m.format, g.spin, lim, 1, k); const s = svg('svg', { viewBox: '-70 -80 140 140', class: 'mini-f' }, svg('circle', { cx: 0, cy: -FIELD_CZ * -1, r: 66, fill: '#235c2a' }), svg('rect', { x: -2, y: -20, width: 4, height: 20, fill: '#cdb98a' })); for (const p of pos) s.append(svg('circle', { cx: p.x, cy: p.z, r: 4.2, fill: '#fff' })); return s; };
-      const keys = [...FIELD_PRESETS, 'Custom 1', 'Custom 2', 'Custom 3'];
-      const md = this.modal('Set the field', h('div', {}, lim.name ? h('p', { class: 'note' }, `${lim.name}: up to ${lim.max} fielders outside the ring.`) : null, h('div', { class: 'f-grid' }, keys.map(k => { const c = /^Custom/.test(k), has = !c || st.customFields[k]; return h('div', { class: 'f-tile ' + (g.fieldPreset === k ? 'sel' : '') }, h('button', { class: 'f-pick', onclick: () => { md.close(); if (!has) { this.fieldEditor(k, done); return; } g.fieldPreset = k; done(); } }, has ? mini(k) : h('div', { class: 'f-new' }, '+'), h('span', {}, k)), c && has ? h('button', { class: 'f-edit', onclick: () => { md.close(); this.fieldEditor(k, done); } }, 'Edit') : null); }))), [{ label: 'Close' }], { cls: 'wide' });
+      const tile = k => { const c = /^Custom/.test(k), has = !c || st.customFields[k]; return h('div', { class: 'f-tile ' + (g.fieldPreset === k ? 'sel' : '') }, h('button', { class: 'f-pick', onclick: () => { md.close(); if (!has) { this.fieldEditor(k, done); return; } g.fieldPreset = k; done(); } }, has ? mini(k) : h('div', { class: 'f-new' }, '+'), h('span', {}, k)), c && has ? h('button', { class: 'f-edit', onclick: () => { md.close(); this.fieldEditor(k, done); } }, 'Edit') : null); };
+      const [any, pace, spin] = FIELD_GROUPS, groups = [...(g.spin ? [spin, any, pace] : [pace, any, spin]), ['Your own', ['Custom 1', 'Custom 2', 'Custom 3']]];
+      const md = this.modal('Set the field', h('div', {}, lim.name ? h('p', { class: 'note' }, `${lim.name}: up to ${lim.max} fielders outside the ring.`) : null, groups.map(([t, keys]) => [h('h3', { class: 'f-h' }, t), h('div', { class: 'f-grid' }, keys.map(tile))]).flat()), [{ label: 'Close' }], { cls: 'wide' });
     },
     // Tap a fielder, then tap a spot or a named position. Dragging moves the fielder without it sitting under the finger.
     fieldEditor(key, done) {
@@ -157,7 +158,7 @@ export function installHub(UI, h) {
         if (Math.abs(x) < 2.6 && z > -21.5 && z < 1.5) x = x < 0 ? -2.6 : 2.6; return [+x.toFixed(1), +z.toFixed(1)];
       };
       const preset = k => fieldPositions(g.m.format, g.spin, lim, 1, k).map(p => [p.x, p.z]);
-      let pos = (st.customFields[key] || preset(FIELD_PRESETS.includes(g.fieldPreset) ? g.fieldPreset : 'Balanced')).map(p => p.slice()), sel = 0, zoom = false;
+      let pos = (st.customFields[key] || preset(/^Custom/.test(g.fieldPreset) ? 'Balanced' : g.fieldPreset)).map(p => p.slice()), sel = 0, zoom = false;
       const info = h('p', { class: 'note center' }), who = h('b', {}), s = svg('svg', { class: 'f-ed' }, svg('circle', { cx: 0, cy: FIELD_CZ, r: 66, fill: '#235c2a', stroke: '#fff', 'stroke-width': 0.6 }), svg('path', { d: `M-27.4 ${-PITCH}A27.4 27.4 0 0 1 27.4 ${-PITCH}V0A27.4 27.4 0 0 1 -27.4 0Z`, fill: 'none', stroke: 'rgba(255,255,255,.6)', 'stroke-width': 0.5, 'stroke-dasharray': '2 2' }), svg('rect', { x: -1.5, y: -20, width: 3, height: 20, fill: '#cdb98a' }), svg('circle', { cx: 0.3, cy: 17, r: 1.2, fill: '#8a97b3' }));
       const sides = [svg('text', { class: 'ft' }, 'Leg'), svg('text', { 'text-anchor': 'end', class: 'ft' }, 'Off')]; s.append(...sides);
       const dots = pos.map(() => { const halo = svg('circle', { fill: 'none', stroke: '#fff' }), c = svg('circle', {}), t = svg('text', { class: 'ft', 'text-anchor': 'middle' }), G = svg('g', {}, halo, c, t); s.append(G); return { G, halo, c, t }; });
@@ -208,6 +209,28 @@ export function installHub(UI, h) {
       const b = (l, c, f) => h('button', { class: 'live-b ' + c, onpointerdown: ev => { ev.stopPropagation(); ev.preventDefault(); f(); } }, l), g = this.game;
       if (kind === 'run') { $('#controls').innerHTML = ''; e.append(b('BACK', 'no', () => g.callBack()), b('RUN', 'go', () => g.callRun()), b('DIVE', 'dive off', () => g.callDive())); }
       if (kind === 'review') { $('#controls').innerHTML = ''; e.append(b(`REVIEW (${n} left)`, 'rev', () => g.startReview())); }
+    },
+    // Batting: a small live map of the field, turned the way the camera looks. Tap it for a bigger one with names.
+    miniField(g) {
+      const e = $('#mini'); if (!e) return; const on = !!g.m && g.userRole() === 'bat' && ['wait', 'runup', 'flight', 'live'].includes(g.phase);
+      if (on !== (e.className === 'show')) e.className = on ? 'show' : ''; if (!on || (this._mf = (this._mf || 0) + 1) % 3) return;
+      const c = e.getContext('2d'), k = 104 / 68, X = x => 108 - x * k, Y = z => 108 - (z - FIELD_CZ) * k, dot = (p, r, col) => { c.fillStyle = col; c.beginPath(); c.arc(X(p.x), Y(p.z), r, 0, 7); c.fill(); };
+      c.clearRect(0, 0, 216, 216); c.fillStyle = 'rgba(26,82,36,.88)'; c.strokeStyle = '#fff'; c.lineWidth = 2; c.beginPath(); c.arc(108, 108, 66 * k, 0, 7); c.fill(); c.stroke();
+      c.strokeStyle = 'rgba(255,255,255,.45)'; c.setLineDash([5, 5]); c.beginPath(); c.arc(108, Y(0), 27.4 * k, Math.PI, 0); c.arc(108, Y(-PITCH), 27.4 * k, 0, Math.PI); c.closePath(); c.stroke(); c.setLineDash([]);
+      c.fillStyle = '#cdb98a'; c.fillRect(105, Y(0), 6, PITCH * k);
+      for (const f of g.fielders) dot(f.h.root.position, 5.5, '#fff'); dot(g.hKeeper.root.position, 4.5, '#b9c6de'); dot(g.hBowler.root.position, 4.5, '#b9c6de');
+      if (g.phase === 'live') dot(g.ballMesh.position, 5, '#ff4d63');
+    },
+    fieldView() {
+      const g = this.game; if (!g.m || !['wait', 'runup'].includes(g.phase)) return;
+      const P = g.fielders.map(f => ({ x: -f.home.x, y: -f.home.z, n: posLabel(f.name) })), s = svg('svg', { viewBox: '-72 -62 144 144', class: 'f-ed' }, svg('circle', { cx: 0, cy: -FIELD_CZ, r: 66, fill: '#235c2a', stroke: '#fff', 'stroke-width': 0.6 }), svg('path', { d: `M-27.4 0A27.4 27.4 0 0 1 27.4 0V${PITCH}A27.4 27.4 0 0 1 -27.4 ${PITCH}Z`, fill: 'none', stroke: 'rgba(255,255,255,.6)', 'stroke-width': 0.5, 'stroke-dasharray': '2 2' }), svg('rect', { x: -1.5, y: 0, width: 3, height: 20, fill: '#cdb98a' }), svg('circle', { cx: 0, cy: 1, r: 1.8, fill: '#ffd23f' }));
+      const slips = P.filter(p => p.n === 'Slip').length;
+      P.forEach((p, i) => {
+        s.append(svg('circle', { cx: p.x, cy: p.y, r: 3, fill: outsideRing(p.x, -p.y) ? '#ffd23f' : '#fff' })); if (p.n === 'Slip' && P.findIndex(q => q.n === 'Slip') !== i) return;
+        const low = P.some(q => q !== p && Math.abs(q.x - p.x) < 17 && p.y - q.y > 0 && p.y - q.y < 12) || p.y < -48;
+        s.append(svg('text', { x: Math.max(-58, Math.min(58, p.x)), y: p.y + (low ? 8 : -4.6), class: 'ft', 'text-anchor': 'middle' }, p.n === 'Slip' && slips > 1 ? `${slips} slips` : p.n));
+      });
+      this.modal('Their field', h('div', {}, h('p', { class: 'note' }, 'Turned the way you see it. You are the gold dot, facing down the screen. Swipe towards the gaps.'), s), [{ label: 'Back to batting', cls: 'gold' }], { cls: 'wide', hold: true });
     },
     // the two batters crossing, runs completed, and the throw coming in
     runPanel(v) {
