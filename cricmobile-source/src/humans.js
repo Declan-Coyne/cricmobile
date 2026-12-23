@@ -3,10 +3,20 @@ import * as THREE from 'three';
 
 import { buildBody, buildBat, humanMaterial, Atlas, ARMX, GRIP, HEADY } from './body.js';
 
+import { sample, feet, GUARD, READY, HIT } from './batting.js';
+
 const UP = 0.29, LO = 0.28; // arm bone lengths
 const THIGH = 0.45, SHIN = 0.45, HIP_Y = 0.98, ANKLE = 0.06;
 let batMat = null;
 const _m = new THREE.Matrix4(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _x = new THREE.Vector3(), _y = new THREE.Vector3(), _z = new THREE.Vector3(), _q1 = new THREE.Quaternion();
+
+const _FWD = new THREE.Vector3(0, 0, 1), _q2 = new THREE.Quaternion(), _d = new THREE.Vector3(), _n = new THREE.Vector3(), _u = new THREE.Vector3(), _w = new THREE.Vector3(), _X = new THREE.Vector3(), _Y = new THREE.Vector3(), _Z = new THREE.Vector3(), _M = new THREE.Matrix4();
+
+const _inv = new THREE.Matrix4(), _t = new THREE.Vector3(), _l = new THREE.Vector3(), _bl = new THREE.Vector3(), _sh = new THREE.Vector3(), _wr = new THREE.Vector3(), _Q = new THREE.Quaternion();
+const _p = new THREE.Vector3(), _dir = new THREE.Vector3(), _S = { hp: new THREE.Vector3(), dir: new THREE.Vector3(), body: [0, 0, 0, 0, 0] };
+const _qa = new THREE.Quaternion(), _qy = new THREE.Quaternion(), _UP = new THREE.Vector3(0, 1, 0);
+// how long each kind of movement takes to ease in from whatever came before it
+const EASE = { swing: 0.07, stance: 0.24, leave: 0.1, bowlAction: 0.09, run: 0.17, dejected: 0.4, watch: 0.45, idle: 0.32, crouch: 0.28, celebrate: 0.22, raiseBat: 0.4, catchPose: 0.16, throwAction: 0.12, dive: 0.1, batDive: 0.08, umpireOut: 0.45, umpireSignal: 0.35 };
 
 export class Human {
   // o: { shirt, pants, trim, capColor, skin, hair, hs, beard, seed, cm, build, name, num, team, head, pads, gloves, keeper, bat, longSleeve, umpire, shades, baggy }
@@ -43,6 +53,7 @@ export class Human {
 
   // ----- basic joint posing -----
   resetJoints() {
+    this.elbow = 0;
     this.hips.rotation.set(0, 0, 0); this.hips.position.set(0, 0.98, 0);
     this.chest.rotation.set(0, 0, 0); this.head.rotation.set(0, 0, 0); this.neck.rotation.set(0, 0, 0);
     for (const s of ['L', 'R']) {
@@ -53,28 +64,19 @@ export class Human {
 
   // Two-bone IK: place hand at target (in chest-local coords); elbow bends towards pole
   armIK(side, target) {
-    const a = this.arms[side];
-    const S = a.sh.position;
-    const d = new THREE.Vector3().copy(target).sub(S);
-    let len = THREE.MathUtils.clamp(d.length(), 0.08, UP + LO - 0.002);
+    const a = this.arms[side], S = a.sh.position, d = _d.copy(target).sub(S), len = THREE.MathUtils.clamp(d.length(), 0.08, UP + LO - 0.002);
     d.normalize();
-    const cosS = (UP * UP + len * len - LO * LO) / (2 * UP * len);
-    const sOff = Math.acos(THREE.MathUtils.clamp(cosS, -1, 1));
-    const pole = new THREE.Vector3(side === 'L' ? 0.5 : -0.5, -1, -0.35);
-    const n = pole.sub(d.clone().multiplyScalar(pole.dot(d)));
-    if (n.lengthSq() < 1e-6) n.set(0, 0, -1);
-    n.normalize();
-    const u = d.clone().multiplyScalar(Math.cos(sOff)).add(n.clone().multiplyScalar(Math.sin(sOff)));
-    const E = S.clone().add(u.clone().multiplyScalar(UP));
-    const w = new THREE.Vector3().copy(target).sub(E).normalize();
-    const Y = u.clone().negate();
-    let Z = w.clone().sub(u.clone().multiplyScalar(w.dot(u)));
-    if (Z.lengthSq() < 1e-6) Z = n.clone(); 
+    const sOff = Math.acos(THREE.MathUtils.clamp((UP * UP + len * len - LO * LO) / (2 * UP * len), -1, 1));
+    // the bend goes down and out with the arm held forward, and is carried round with the arm, so the elbow never flips over
+    const lift = side === 'L' ? (this.elbow || 0) * 1.5 : 0, I = side === 'L' ? 1 : -1, k = 0.45 + lift, n = _n.set(I * Math.sin(k), -Math.cos(k), 0).applyQuaternion(_q2.setFromUnitVectors(_FWD, d));
+    const u = _u.copy(d).multiplyScalar(Math.cos(sOff)).addScaledVector(n, Math.sin(sOff));
+    const w = _w.copy(target).sub(S).addScaledVector(u, -UP).normalize();
+    const Y = _Y.copy(u).negate(), Z = _Z.copy(w).addScaledVector(u, -w.dot(u));
+    if (Z.lengthSq() < 1e-6) Z.copy(n);
     Z.normalize().negate();
-    const X = new THREE.Vector3().crossVectors(Y, Z).normalize();
+    const X = _X.crossVectors(Y, Z).normalize();
     Z.crossVectors(X, Y).normalize();
-    const M = new THREE.Matrix4().makeBasis(X, Y, Z);
-    a.sh.quaternion.setFromRotationMatrix(M);
+    a.sh.quaternion.setFromRotationMatrix(_M.makeBasis(X, Y, Z));
     a.el.rotation.set(Math.acos(THREE.MathUtils.clamp(u.dot(w), -1, 1)), 0, 0);
   }
 
@@ -88,9 +90,9 @@ export class Human {
   // ----- animations -----
   idle(t) {
     this.resetJoints();
-    const b = Math.sin(t * 2) * 0.015;
-    this.chest.rotation.x = b;
-    this.armPose('L', 0.05, 0.1, -0.22); this.armPose('R', 0.05, -0.1, -0.22); this.legPose('L', -0.05, 0.08, -0.03, 0.05); this.legPose('R', -0.05, 0.08, -0.03, -0.05); this.ground();
+    const b = Math.sin(t * 2) * 0.015, w = Math.sin(t * 0.45 + this.o.seed) * 0.5, sw = w * Math.abs(w) * 0.05; // breathing, and weight moving from foot to foot
+    this.chest.rotation.set(b, w * 0.08, -sw); this.head.rotation.y = Math.sin(t * 0.31 + this.o.seed * 1.7) * 0.35;
+    this.armPose('L', 0.05, 0.1, -0.22); this.armPose('R', 0.05, -0.1, -0.22); this.legPose('L', -0.05, 0.08 + Math.max(0, sw) * 3, -0.03, 0.05); this.legPose('R', -0.05, 0.08 + Math.max(0, -sw) * 3, -0.03, -0.05); this.ground();
     if (this.bat) this.holdBatDown();
   }
   crouch(t, depth = 0.5) {
@@ -113,11 +115,10 @@ export class Human {
     const s = Math.sin(phase), c = Math.cos(phase);
     const amp = 0.55 + 0.35 * speed;
     this.hips.position.y = 0.96 + Math.abs(c) * 0.05 * speed;
-    this.hips.rotation.y = s * 0.12;
-    this.chest.rotation.x = 0.18 * speed; this.chest.rotation.y = -s * 0.2;
+    this.hips.rotation.set(0.06 * speed, s * 0.16, c * 0.035); this.chest.rotation.set(0.16 * speed, -s * 0.3, -c * 0.03); this.head.rotation.set(-0.14 * speed, s * 0.14, 0);
     this.legPose('L', -s * amp, Math.max(0, -c) * 1.4 * speed + 0.25, 0.2);
     this.legPose('R', s * amp, Math.max(0, c) * 1.4 * speed + 0.25, 0.2);
-    this.armPose('L', s * amp * 0.9, 0.1, -1.1); this.armPose('R', -s * amp * 0.9, -0.1, -1.1);
+    this.armPose('L', s * amp * 1.05 + 0.1, 0.12, -1.45 + s * 0.35); this.armPose('R', -s * amp * 1.05 + 0.1, -0.12, -1.45 - s * 0.35);
     this.ground(); this.hips.position.y += Math.pow(Math.abs(s), 3) * 0.07 * speed;
     if (this.bat) this.carryBat(phase);
   }
@@ -136,30 +137,37 @@ export class Human {
 
   // ----- batting -----
   // shot frame: local +x = towards bowler, +z = off side (facing), batter right-handed (mirror for left)
-  stance(t) {
-    this.resetJoints();
-    this.hips.position.set(0, 0.9, 0);
-    this.hips.rotation.set(0.25, 0, 0);
-    this.chest.rotation.set(0.15, 0.25, 0);
-    this.head.rotation.set(-0.15, 0.95, 0);
-    this.plant('L', 0.2, ANKLE, -0.02, 0.35); this.plant('R', -0.2, ANKLE, -0.02, -0.05);
-    const tap = Math.max(0, Math.sin(t * 3)) * 0.04;
-    const hp = new THREE.Vector3(0.02, 0.87 + tap, 0.33);
-    const dir = new THREE.Vector3(-0.25, -1, 0.12);
-    this.gripAt(hp, dir);
+  // k: 0 settled over the bat, 1 bat up and moving as the bowler lets go
+  stance(t, k = 0) {
+    this.resetJoints(); const e = k * k * (3 - 2 * k), m = (a, b) => a + (b - a) * e, br = Math.sin(t * 1.9) * 0.006;
+    this.hips.position.set(-0.03 * e, 0.87 - 0.02 * e + br, 0); this.hips.rotation.set(0.25, 0, 0);
+    this.chest.rotation.set(m(GUARD.body[2], READY.body[2]), m(GUARD.body[0], READY.body[0]), 0);
+    this.head.rotation.set(-0.15, m(0.95, 1.08), 0);
+    const step = Math.sin(e * Math.PI) * 0.025; this.plant('L', 0.21, ANKLE + step * 0.6, -0.02, 0.35); this.plant('R', -0.21 - 0.02 * e, ANKLE + step, -0.02 + 0.02 * e, -0.05);
+    // two little taps of the bat, then still
+    const w = (t * 0.9) % 2.4, tap = (w < 0.8 ? Math.abs(Math.sin(w * Math.PI / 0.4)) : 0) * 0.045 * (1 - e);
+    _p.set(m(GUARD.hp[0], READY.hp[0]), m(GUARD.hp[1], READY.hp[1]) + tap + br, m(GUARD.hp[2], READY.hp[2])); const q = -0.27 + (-2.06 + 0.27) * e, az = 0.35 * e; // blade swings up through an arc
+    this.gripAt(_p, _dir.set(Math.cos(az) * Math.sin(q), -Math.cos(q), Math.sin(az) * Math.sin(q) + 0.12 * (1 - e)));
   }
   // Grip bat handle at hp (root local) with blade direction dir
   gripAt(hp, dir) {
-    this.placeBat(hp, dir); this.root.updateMatrixWorld(true);
-    _m.copy(this.chest.matrixWorld).invert(); const top = this.bat.localToWorld(new THREE.Vector3(0, -0.02, 0)).applyMatrix4(_m), low = this.bat.localToWorld(new THREE.Vector3(0, -0.135, 0)).applyMatrix4(_m), blade = low.clone().sub(top).normalize();
-    this.gripHand('L', top, blade); this.gripHand('R', low, blade);
+    this.placeBat(hp, dir); this.root.updateMatrixWorld(true); _inv.copy(this.chest.matrixWorld).invert();
+    const top = this.bat.localToWorld(_t.set(0, -0.02, 0)).applyMatrix4(_inv), low = this.bat.localToWorld(_l.set(0, -0.135, 0)).applyMatrix4(_inv), line = _bl.copy(low).sub(top).normalize();
+    // a bat out of arm's reach comes in to the hands, never the other way round
+    _sh.set(0, 0, 0);
+    for (let n = 0; n < 5; n++) { let far = 0; for (const s of ['L', 'R']) { this.wristFor(s, _c.copy(s === 'L' ? top : low).add(_sh), line); _c.copy(_wr).sub(this.arms[s].sh.position); const over = _c.length() - (UP + LO - 0.008); if (over > 0.0005) { _sh.addScaledVector(_c.normalize(), -over); far = 1; } } if (!far) break; }
+    if (_sh.lengthSq() > 0) { top.add(_sh); low.add(_sh); this.bat.position.add(_sh.applyQuaternion(this.chest.quaternion).applyQuaternion(this.hips.quaternion)); }
+    this.gripHand('L', top, line); this.gripHand('R', low, line);
   }
-  // wrap one glove round the handle at point p, thumb towards the blade (chest space)
-  gripHand(side, p, blade) {
+  // where the wrist has to be, and how the hand is turned, to hold the handle at p (chest space)
+  wristFor(side, p, blade) {
     const a = this.arms[side], I = side === 'L' ? -1 : 1; _z.copy(blade);
     _y.copy(a.sh.position).sub(p).normalize().add(_a.set(0, 0.15, -0.55)); _y.addScaledVector(_z, -_y.dot(_z)); if (_y.lengthSq() < 0.01) _y.set(0, 0, -1).addScaledVector(_z, _z.z); _y.normalize(); _x.crossVectors(_y, _z).normalize();
-    const Q = new THREE.Quaternion().setFromRotationMatrix(_m.makeBasis(_x, _y, _z)); this.armIK(side, new THREE.Vector3(I * GRIP[0], GRIP[1], 0).applyQuaternion(Q).negate().add(p));
-    a.hand.quaternion.copy(_q1.copy(a.sh.quaternion).multiply(a.el.quaternion).invert().multiply(Q));
+    _Q.setFromRotationMatrix(_m.makeBasis(_x, _y, _z)); return _wr.set(I * GRIP[0], GRIP[1], 0).applyQuaternion(_Q).negate().add(p);
+  }
+  gripHand(side, p, blade) {
+    const a = this.arms[side]; this.armIK(side, this.wristFor(side, p, blade));
+    a.hand.quaternion.copy(_q1.copy(a.sh.quaternion).multiply(a.el.quaternion).invert().multiply(_Q));
   }
   // plant a foot: ankle at (x, y, z) in root space, toes turned by yaw (0 = facing) and dropped by pitch
   plant(side, x, y, z, yaw = 0, pitch = 0, pole) {
@@ -178,52 +186,36 @@ export class Human {
     const Q = new THREE.Quaternion().setFromRotationMatrix(_m.makeBasis(_x, _y, _z)), g = new THREE.Vector3(I * GRIP[0], GRIP[1], 0).applyQuaternion(Q).add(w); this.placeBat(g.addScaledVector(_z, -0.06), _z);
     const P = this.hips.quaternion.clone().multiply(this.chest.quaternion).multiply(a.sh.quaternion).multiply(a.el.quaternion); a.hand.quaternion.copy(P.invert().multiply(Q));
   }
-  // p: 0..1 progress through swing, shot: {theta, action, short:boolean, front:boolean}
+  // p: 0.62 is contact, 1.2 the top of the follow through, held after that. shot: { theta, action, short, front }
   swing(p, shot, t) {
-    this.resetJoints();
-    const th = shot.theta || 0;
-    const cx = Math.cos(th), sz = Math.sin(th);
-    const front = shot.front;
-    // stride
-    const stride = THREE.MathUtils.smoothstep(p, 0, 0.45);
-    const crouch = 0.9 - (shot.short ? 0 : 0.08 * stride);
-    this.hips.position.set((front ? 0.28 : -0.18) * stride, crouch, 0);
-    this.hips.rotation.set(0.25 + (front ? 0.15 : 0) * stride, -0.2 * stride * Math.sign(th || 1), 0);
-    const lift = Math.sin(Math.min(1, p / 0.45) * Math.PI) * 0.07, late = THREE.MathUtils.smoothstep(p, 0.5, 0.95);
-    if (front) { this.plant('L', 0.2 + 0.4 * stride, ANKLE + lift, -0.02 + 0.1 * sz * stride, 0.35 + 0.55 * stride); this.plant('R', -0.2 + 0.06 * late, ANKLE + 0.09 * late, -0.02, 0.5 * late, 0.55 * late); }
-    else { this.plant('L', 0.2 - 0.2 * stride, ANKLE + 0.03 * late, -0.02, 0.35 + 0.3 * stride, 0.2 * late); this.plant('R', -0.2 - 0.25 * stride, ANKLE + lift, -0.04, -0.05); }
-    this.head.rotation.set(-0.2, 0.95 - 0.3 * stride, 0);
-    // keyframes for handle position & bat direction
-    const K = [];
-    K.push([0, new THREE.Vector3(0.02, 0.87, 0.33), new THREE.Vector3(-0.25, -1, 0.12)]);
-    K.push([0.3, new THREE.Vector3(-0.28, 1.28, 0.22), new THREE.Vector3(-0.75, 0.85, -0.2)]);
-    if (shot.action === 'defend') {
-      K.push([0.62, new THREE.Vector3(0.25 + 0.05 * cx, 0.84, 0.36 + 0.05 * sz), new THREE.Vector3(0.35, -1, 0.05 + 0.2 * sz)]);
-      K.push([1, new THREE.Vector3(0.27, 0.86, 0.36), new THREE.Vector3(0.3, -1, 0.05)]);
-    } else if (shot.action === 'sweep') {
-      // down on the back knee, bat across the line
-      const kn = stride; this.hips.position.y = 0.9 - 0.36 * kn;
-this.plant('L', 0.2 + 0.42 * kn, ANKLE, 0.06 * kn, 0.35 + 0.8 * kn); this.plant('R', -0.2 - 0.3 * kn, ANKLE + 0.06 * kn, -0.04, 0.9 * kn, 1.1 * kn, new THREE.Vector3(0.6 * kn, -0.7 * kn, 1 - 0.7 * kn));
-      const ramp = Math.abs(th) > 2.5, sd = sz >= 0 ? 1 : -1;
-      K.push([0.62, new THREE.Vector3(0.38, 0.5, 0.4), ramp ? new THREE.Vector3(0.9, 0.1, 0.35) : new THREE.Vector3(0.45, -0.2, sd)]);
-      K.push([1, new THREE.Vector3(0.1, ramp ? 1.0 : 0.75, sd > 0 ? 0.5 : -0.05), ramp ? new THREE.Vector3(-0.4, 0.9, 0.1) : new THREE.Vector3(-0.7, 0.25, sd > 0 ? 0.6 : -0.8)]);
-    } else if (shot.short) {
-      // pull / cut horizontal bat
-      K.push([0.62, new THREE.Vector3(0.18, 1.2, 0.42), new THREE.Vector3(cx * 0.3 + 0.1, -0.15, sz >= 0 ? 1 : -1)]);
-      K.push([1, new THREE.Vector3(0.1, 1.45, sz >= 0 ? 0.5 : -0.2), new THREE.Vector3(-0.6, 0.5, sz >= 0 ? -0.8 : -0.9)]);
-    } else {
-      const loft = shot.action === 'loft';
-      K.push([0.62, new THREE.Vector3(0.24 + 0.12 * cx, 0.86, 0.38 + 0.12 * sz), new THREE.Vector3(0.45 * cx, -1, 0.45 * sz)]);
-      K.push([1, new THREE.Vector3(0.05 + 0.25 * cx, loft ? 1.62 : 1.48, 0.15 + 0.2 * sz), new THREE.Vector3(-0.7 + 0.2 * cx, 0.7, -0.5 + 0.3 * sz)]);
-    }
-    let i = 0; while (i < K.length - 2 && p > K[i + 1][0]) i++;
-    const a = K[i], b = K[i + 1];
-    const f = THREE.MathUtils.clamp((p - a[0]) / (b[0] - a[0]), 0, 1);
-    const e = f * f * (3 - 2 * f);
-    const hp = a[1].clone().lerp(b[1], e);
-    const dir = a[2].clone().lerp(b[2], e);
-    this.chest.rotation.set(0.15, 0.25 - (p > 0.3 ? (p - 0.3) * 0.9 : -p * 0.6) * (shot.action === 'defend' ? 0.2 : 1), 0);
-    this.gripAt(hp, dir);
+    this.resetJoints(); const S = sample(shot, p, _S), F = feet(shot, p), B = S.body, br = p > 1.2 ? Math.sin(t * 2.4) * 0.006 : 0;
+    if (shot.ball) { const w = THREE.MathUtils.smoothstep(p, 0.24, 0.58) * (1 - THREE.MathUtils.smoothstep(p, 0.68, 1)); S.hp.addScaledVector(shot.ball, w); F.hz += shot.ball.z * 0.3 * w; F.L[2] += shot.ball.z * 0.35 * THREE.MathUtils.smoothstep(p, 0.05, 0.45); }
+    this.hips.position.set(F.hx, F.hy + br, F.hz); this.hips.rotation.set(0.22, B[1], -B[3]); this.chest.rotation.set(B[2], B[0], -B[3] * 0.6);
+    this.plant('L', F.L[0], ANKLE + F.L[1], F.L[2], F.L[3], F.L[4]); this.plant('R', F.R[0], ANKLE + F.R[1], F.R[2], F.R[3], F.R[4], F.pole ? _d.set(F.pole[0], F.pole[1], F.pole[2]) : undefined);
+    // eyes on the ball: watch it on to the bat, then follow it away
+    const k = THREE.MathUtils.smoothstep(p, 0.68, 1.2), away = Math.PI / 2 - THREE.MathUtils.clamp(shot.theta || 0, -1.5, 1.5), look = 1.15 + (away - 1.15) * k, turn = THREE.MathUtils.clamp(look - B[0] - B[1], -1.15, 1.15), down = Math.sin(THREE.MathUtils.clamp((p - 0.2) / 0.75, 0, 1) * Math.PI) * 0.3;
+    this.neck.rotation.set(-0.1 - B[2] * 0.3, turn * 0.4, 0); this.head.rotation.set(-0.12 + down - (shot.action === 'loft' ? 0.25 : 0.05) * k, turn * 0.6, 0);
+    this.elbow = B[4]; this.gripAt(S.hp, S.dir);
+  }
+  // steer the stroke towards the ball: how far the middle of the bat has to move to meet it at p (world space)
+  aimAt(shot, p) {
+    sample(shot, HIT, _S); this.root.updateMatrixWorld(true); const b = this.root.worldToLocal(_c.copy(p)), c = THREE.MathUtils.clamp, up = _S.dir.y < -0.7;
+    b.sub(_S.hp).addScaledVector(_S.dir, -0.6); shot.ball = new THREE.Vector3(c(b.x, -0.22, 0.12), c(b.y, up ? -0.04 : -0.3, 0.3), c(b.z, up ? -0.22 : -0.08, 0.32));
+  }
+  // shoulder arms: bat high and out of the way, front leg across
+  leave(p) {
+    this.resetJoints(); const e = THREE.MathUtils.smoothstep(p, 0, 0.45), back = THREE.MathUtils.smoothstep(p, 1.6, 2.8), up = e * (1 - back * 0.6);
+    this.hips.position.set(0.1 * e, 0.86 - 0.02 * e, 0.04 * e); this.hips.rotation.set(0.22, 0.05 * e, 0); this.chest.rotation.set(0.13, 0.12 - 0.25 * up, 0);
+    this.plant('L', 0.2 + 0.24 * e, ANKLE + Math.sin(e * Math.PI) * 0.06, -0.02 + 0.12 * e, 0.35 + 0.35 * e); this.plant('R', -0.23, ANKLE, 0, -0.05);
+    this.head.rotation.set(-0.1, 1.05 - 0.75 * THREE.MathUtils.smoothstep(p, 0.45, 1), 0); // watch it through to the keeper
+    const q = -2.06 - 0.75 * up; this.gripAt(_p.set(-0.13 - 0.02 * up, 1.08 + 0.36 * up, 0.3 - 0.04 * up), _dir.set(Math.sin(q) * 0.94, -Math.cos(q), Math.sin(q) * 0.34));
+  }
+  // relaxed after the shot, bat in one hand, looking where the ball went
+  watch(t, th = 0) {
+    this.resetJoints(); const b = Math.sin(t * 1.7) * 0.012, y = THREE.MathUtils.clamp(Math.PI / 2 - th, -0.6, 2.4);
+    this.hips.position.set(0.05, 0.96, 0); this.hips.rotation.y = 0.7; this.chest.rotation.set(0.04 + b, 0.25, 0); this.head.rotation.set(-0.08, THREE.MathUtils.clamp(y - 0.95, -1, 1), 0);
+    this.plant('L', 0.17, ANKLE, 0.05, 1); this.plant('R', -0.14, ANKLE, -0.03, 0.5);
+    this.armPose('L', -0.25, 0.22, -1.1); this.armPose('R', 0.02 + b, -0.14, -0.28); this.holdBat('R', _dir.set(0.25, -1, 0.42));
   }
 
   // ----- bowling (right-arm; mirror for left-arm) -----
@@ -318,4 +310,23 @@ this.plant('L', 0.2 + 0.42 * kn, ANKLE, 0.06 * kn, 0.35 + 0.8 * kn); this.plant(
     else if (kind === 'nb') { this.armPose('R', 0, -1.5, 0); this.armPose('L', 0, 0.1, 0); }
     else this.idle(t);
   }
+  // Ease from the last pose shown into the new one, so nobody snaps between movements. Call once a frame after posing.
+  settle(dt) {
+    if (!this.posed) return; this.posed = false; const N = this.nodes || (this.nodes = [this.hips, this.chest, this.neck, this.head, this.arms.L.sh, this.arms.L.el, this.arms.L.hand, this.arms.R.sh, this.arms.R.el, this.arms.R.hand, this.legs.L.hp, this.legs.L.kn, this.legs.L.ft, this.legs.R.hp, this.legs.R.kn, this.legs.R.ft, ...(this.bat ? [this.bat] : [])]);
+    const R = this.root, first = !this.shown; if (first) { this.shown = new Float32Array(N.length * 7); this.from = new Float32Array(N.length * 7); this.seen = { x: 0, z: 0, y: 0 }; this.fade = 1; this.turn = 0; }
+    const S = this.seen, moved = Math.abs(R.position.x - S.x) + Math.abs(R.position.z - S.z) > 1.5;
+    if (first || moved) this.fade = 1; // put somewhere new, nothing to ease from
+    else if (this.kind !== this.lastKind) { this.from.set(this.shown); this.fade = 0; let d = S.y - R.rotation.y; d -= Math.round(d / (Math.PI * 2)) * Math.PI * 2; this.turn = d * Math.sign(R.scale.x); }
+    this.lastKind = this.kind; S.x = R.position.x; S.z = R.position.z; S.y = R.rotation.y;
+    if (this.fade < 1) {
+      this.fade = Math.min(1, this.fade + dt / (EASE[this.kind] || 0.2)); const e = this.fade * this.fade * (3 - 2 * this.fade), F = this.from;
+      for (let i = 0, o = 0; i < N.length; i++, o += 7) {
+        const n = N[i], p = n.position; if (i === 0 || n === this.bat) { const c = Math.cos(this.turn), s = Math.sin(this.turn), x = F[o] * c + F[o + 2] * s, z = F[o + 2] * c - F[o] * s; p.set(x + (p.x - x) * e, F[o + 1] + (p.y - F[o + 1]) * e, z + (p.z - z) * e); }
+        _qa.set(F[o + 3], F[o + 4], F[o + 5], F[o + 6]); if (i === 0 || n === this.bat) _qa.premultiply(_qy.setFromAxisAngle(_UP, this.turn)); n.quaternion.copy(_qa.slerp(n.quaternion, e));
+      }
+    }
+    const O = this.shown; for (let i = 0, o = 0; i < N.length; i++, o += 7) { const p = N[i].position, q = N[i].quaternion; O[o] = p.x; O[o + 1] = p.y; O[o + 2] = p.z; O[o + 3] = q.x; O[o + 4] = q.y; O[o + 5] = q.z; O[o + 6] = q.w; }
+    if (this.fade < 1) S.y = R.rotation.y; else this.turn = 0;
+  }
 }
+for (const k of Object.keys(EASE)) { const f = Human.prototype[k]; Human.prototype[k] = function (...a) { f.apply(this, a); this.kind = k; this.posed = true; }; }

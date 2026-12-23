@@ -6,6 +6,7 @@ import * as P from './physics.js';
 import * as R from './rules.js';
 import * as AI from './ai.js';
 import { isSpin } from './data.js';
+import { homeVenue } from './venues.js';
 import * as C from './conditions.js';
 import { FX } from './fx.js';
 import { Recorder, Player } from './replay.js';
@@ -15,6 +16,7 @@ import { stepSim } from './modes.js';
 const { PITCH, BALL_R } = P;
 const AIM_CAM = { pos: new THREE.Vector3(0, 6.6, -29), look: new THREE.Vector3(0, 0, -9), fov: 25 }; // higher and closer while placing the marker
 const BOWL_CAM = { pos: new THREE.Vector3(0, 3.6, -30), look: new THREE.Vector3(0, 0.7, -2.2), fov: 27 };
+const CLOSE_CAM = { pos: new THREE.Vector3(0, 2.4, -26), look: new THREE.Vector3(0, 0.8, -2), fov: 30 };
 const DIVE_FROM = 0.4, DIVE_LEN = 0.2, DIVE_DOWN = 0.9; // when a dive may start and how far it carries (share of a run), then seconds to get up
 const SWING_T = 0.13; // time from swipe to bat arriving
 const TIMING_MUL = { easy: 1.5, normal: 0.94, hard: 0.8, legend: 0.68 };
@@ -47,7 +49,7 @@ export class Game {
     this.pitchMark = this.makeMarker('#ffffff', 0.14); this.scene.add(this.pitchMark); this.pitchMark.visible = false;
     this.zones = this.makeZones(); this.scene.add(this.zones); this.zones.visible = false;
     this.umpires = [this.makeUmpire(), this.makeUmpire()];
-    this.umpires.forEach(u => this.scene.add(u.root));
+    this.umpires.forEach(u => { u.root.visible = false; this.scene.add(u.root); });
     this.speedMul = 1;
     this.fx = new FX(this.scene); this.rec = new Recorder(); this.clips = [];
     this.stadium.onBreak = (end, x, speed) => { this.rec.event({ k: 'stumps', end, x, speed }); if (this.stadium.led) this.fx.bails(end ? -PITCH : 0); };
@@ -97,7 +99,7 @@ export class Game {
   }
   getHuman(pid, role) {
     const key = pid + ':' + role;
-    if (this.humans.has(key)) return this.humans.get(key);
+    const was = this.humans.get(key); if (was) { this.humans.delete(key); this.humans.set(key, was); return was; } // most recently used last
     const k = this.kitFor(pid, role); const p = this.player(pid); const t = this.getTeams()[this.teamOf(pid)];
     const test = this.m && this.m.format === 'TEST';
     const club = t.div != null, o = { ...k, num: p.num, name: (p.name.split(' ').slice(-1)[0] || '').toUpperCase(), team: (club ? t.name.split(' ').pop() : t.name).toUpperCase(), seedTeam: hash(t.id) };
@@ -109,6 +111,11 @@ export class Game {
     this.humans.set(key, h);
     return h;
   }
+  // players nobody has needed for a while are let go, so a long innings does not fill the phone's memory
+  trimHumans() {
+    if (this.humans.size <= 22) return;
+    for (const [k, h] of this.humans) { if (this.humans.size <= 18) break; if (h.root.parent) continue; h.dispose(); this.humans.delete(k); }
+  }
   clearHumans() {
     for (const h of this.humans.values()) { this.scene.remove(h.root); h.dispose(); }
     this.humans.clear();
@@ -116,6 +123,7 @@ export class Game {
 
   // ---------- match control ----------
   startMatch(m) {
+    this.pending = null; this.replay = null; this.cut = null; this.paused = false;
     this.landed = {};
     this.paceSeen = null;
     this.m = m; this.practice = null;
@@ -123,6 +131,7 @@ export class Game {
     const teams = this.getTeams();
     R.migrate(m); this.clips = []; this._light = null; this.applyConditions();
     if (m.format === 'TEST') m.lastDay = C.dayOf(m);
+    this.stadium.setVenue(m.venue || homeVenue(m.teamIds[0], teams[m.teamIds[0]]));
     this.stadium.colourCrowd(teams[m.teamIds[0]].kit[0], teams[m.teamIds[1]].kit[0]);
     this.ballMesh.material.color.set(m.format === 'TEST' ? '#a3121e' : '#f6f6f6');
     this.ui.showHUD(true);
@@ -134,6 +143,7 @@ export class Game {
     this.stadium.paintPitch(m.pitch, m.format === 'TEST' ? (C.dayOf(m) - 1) / 4 : 0);
   }
   startPractice(cfg) {
+    this.pending = null; this.replay = null; this.cut = null; this.paused = false;
     // cfg: { mode:'bat'|'bowl', batter, bowler, format }
     const teams = this.getTeams();
     const fake = R.newMatch({ format: cfg.format || 'T20', overs: 999, teamA: this.teamOf(cfg.batter), teamB: this.teamOf(cfg.bowler), xiA: [cfg.batter, ...teams[this.teamOf(cfg.batter)].players.filter(p => p.id !== cfg.batter).slice(0, 10).map(p => p.id)], xiB: [cfg.bowler, ...teams[this.teamOf(cfg.bowler)].players.filter(p => p.id !== cfg.bowler).slice(0, 10).map(p => p.id)], keeperA: null, keeperB: null, userTeam: cfg.mode === 'bat' ? 0 : 1, pitch: cfg.pitch, weather: cfg.weather, time: this.settings.time === 'daynight' ? 'dusk' : this.settings.time }, teams);
@@ -144,13 +154,13 @@ export class Game {
     R.setBowler(fake, cfg.bowler);
     this.m = fake;
     this.landed = {}; this.practice = { ...cfg, runs: 0, balls: 0, outs: 0, f4: 0, s6: 0, log: [] };
-    this.clearHumans();
+    this.clearHumans(); this.stadium.setVenue(cfg.venue || homeVenue(this.teamOf(cfg.batter), teams[this.teamOf(cfg.batter)]));
     this._light = null; this.applyConditions();
     this.ballMesh.material.color.set('#f6f6f6');
     this.ui.showHUD(true);
     this.nextBall();
   }
-  stop() { if (this.bowler) this.showLanded(false); this.endReview(); this.replay = null; this.cut = null; this.ui.liveUI(null); this.paused = false; this.phase = 'idle'; this.m = null; this.practice = null; this.clearHumans(); this.ballMesh.visible = false; this.ballShadow.visible = false; this.trail.visible = false; this.target.visible = false; this.zones.visible = false; this.ui.hideControls(); }
+  stop() { this.settle(); this.pending = null; this.ballMesh.scale.setScalar(1); if (this.bowler) this.showLanded(false); this.endReview(); this.replay = null; this.cut = null; this.ui.liveUI(null); this.paused = false; this.phase = 'idle'; this.m = null; this.practice = null; this.clearHumans(); this.ballMesh.visible = false; this.ballShadow.visible = false; this.trail.visible = false; this.target.visible = false; this.zones.visible = false; this.umpires.forEach(u => { u.root.visible = false; }); this.ui.hideControls(); }
 
   userRole() {
     const inn = R.curInn(this.m), f = this.m.focus;
@@ -160,8 +170,11 @@ export class Game {
     return 'none';
   }
 
+  // The one pending 'then carry on' step. It runs on game time, so pausing holds it, and leaving or simulating drops it.
+  after(sec, fn) { this.pending = { t: sec, fn }; }
+
   nextBall() {
-    const m = this.m; if (!m) return;
+    const m = this.m; if (!m) return; this.pending = null;
     const inn = R.curInn(m);
     this.ui.updateHUD(m, this.practice);
     if (!this.practice) {
@@ -170,7 +183,7 @@ export class Game {
       this.applyConditions();
       if (!inn.curBowler) {
         if (m.format === 'TEST' && C.dayOf(m) > (m.lastDay || 1)) { m.lastDay = C.dayOf(m); this.phase = 'idle'; this.ui.dayBreak(m, () => this.nextBall()); return; }
-        if ((m.focus || m.userTeam !== inn.bat) && R.aiShouldDeclare(m)) { R.declare(m); this.save(); this.phase = 'idle'; this.ui.toast(`${this.getTeams()[m.teamIds[inn.bat]].name} declare at ${R.score(inn.runs, inn.wkts)}`, 2600); setTimeout(() => this.nextBall(), 1400); return; }
+        if ((m.focus || m.userTeam !== inn.bat) && R.aiShouldDeclare(m)) { R.declare(m); this.save(); this.phase = 'idle'; this.ui.toast(`${this.getTeams()[m.teamIds[inn.bat]].name} declare at ${R.score(inn.runs, inn.wkts)}`, 2600); this.after(1.4, () => this.nextBall()); return; }
       }
       if (m.focus && this.userRole() === 'none') { this.skipToFocus(); return; }
       if (!inn.curBowler) {
@@ -199,7 +212,7 @@ export class Game {
     }
     this.save(); this.clearHumans(); this.ui.updateHUD(m);
     if (inn.balls - from > 1 && !inn.done) this.ui.toast(`${this.userRole() === 'bowl' ? 'You have the ball' : 'You are on strike'} · ${R.score(inn.runs, inn.wkts)} (${R.oversStr(inn.balls)})`, 2000);
-    this.phase = 'idle'; setTimeout(() => this.nextBall(), inn.balls - from > 1 ? 700 : 60);
+    this.phase = 'idle'; this.after(inn.balls - from > 1 ? 0.7 : 0.05, () => this.nextBall());
   }
 
   handleInningsEnd() {
@@ -230,6 +243,7 @@ export class Game {
     this.stadium.resetStumps();
     this.ball = null; this.hit = null; this.field = null; this.runPlan = null; this.shot = null; this.outcome = null;
     this.mr = null; this.qte = null; this.rv = null; this.reviewed = false; this.lastShot = null; this.dropped = false; this.leftAlone = false; this.ui.liveUI(null); this.ui.runPanel(null); this.endReview();
+    this.signal = null; this.boundaryDone = this.stumpsBroken = this.throwCaught = this.playedOn = this.missDone = false; this.batAnim = null;
     this.swipe = null; this.meter = null; this.events = []; this.resolved = false; this.speedMul = 1;
     this.ballMesh.visible = false; this.ballShadow.visible = false; this.trail.visible = false; this.pitchMark.visible = false;
     this.striker = this.player(inn.striker); this.nonStriker = this.player(inn.nonStriker); this.bowler = this.player(inn.curBowler);
@@ -287,9 +301,10 @@ export class Game {
       this.fielders.push({ h, p, home: new THREE.Vector3(fp.x, 0, fp.z), name: fp.name });
     });
     // umpires
+    for (const u of this.umpires) { u.root.visible = true; if (!u.root.parent) this.scene.add(u.root); }
     this.umpires[0].root.position.set(-this.releaseSide * 1.25, 0, -PITCH - 2.2); this.umpires[0].root.rotation.set(0, 0, 0);
     this.umpires[1].root.position.set(-this.s * 24, 0, -1.2); this.umpires[1].root.lookAt(0, 0, -1.2);
-    this.setCam('bowl', true);
+    this.trimHumans(); this.setCam('bowl', true);
     // scoreboard screen
     const tn = teams[m.teamIds[inn.bat]].short;
     if (!this.practice) this.stadium.drawBoard({ l1: tn + (inn.target ? `  need ${Math.max(0, inn.target - inn.runs)}` : ''), l2: R.score(inn.runs, inn.wkts), l3: `${R.oversStr(inn.balls)} overs` });
@@ -322,7 +337,7 @@ export class Game {
   }
   aiRound() { const inn = R.curInn(this.m); return !this.practice && (this.bowler.bowlHand === 'R') === (this.striker.bat === 'L') && inn.overs.length % 4 === 3; }
   shotRecorder() {
-    const L = [[`${this.striker.id}:bat`, this.hStriker], [`${this.nonStriker.id}:bat`, this.hNon], [`${this.bowler.id}:field`, this.hBowler], [`${this.keeperId}:keep`, this.hKeeper], ...this.fielders.map(f => [`${f.p.id}:field`, f.h]), ['u0', this.umpires[0]], ['u1', this.umpires[1]]];
+    const L = [[`${this.striker.id}:bat`, this.hStriker], [`${this.nonStriker.id}:bat`, this.hNon], [`${this.bowler.id}:bowl`, this.hBowler], [`${this.keeperId}:keep`, this.hKeeper], ...this.fielders.map(f => [`${f.p.id}:field`, f.h]), ['u0', this.umpires[0]], ['u1', this.umpires[1]]];
     this.rec.start(L.map(([key, h]) => ({ key, h }))); this.rec.mark('side', this.s);
   }
 
@@ -366,8 +381,7 @@ export class Game {
   // ----- input: batting swipe -----
   onSwipe(dx, dy) {
     if (this.userRole() !== 'bat') return;
-    if (!['wait', 'runup', 'flight'].includes(this.phase) || this.swipe || this.resolved) return;
-    if (this.phase === 'wait') return;
+    if (this.phase !== 'flight' || this.swipe || this.resolved) return; // nothing to hit until the ball is out of the hand
     const len = Math.hypot(dx, dy); if (len < 1) return;
     // world direction follows the screen: right => -x, up (dy<0) => +z (up the screen, behind the batter), down => towards the bowler
     const wx = -dx / len, wz = -dy / len;
@@ -381,6 +395,7 @@ export class Game {
   // ---------- main update ----------
   update(dt) {
     this.time += dt;
+    if (this.pending && (this.pending.t -= dt) <= 0) { const fn = this.pending.fn; this.pending = null; fn(); }
     const m = this.m; if (!m || this.phase === 'idle') { this.stadium.update(this.time, dt); return; }
     const sdt = dt * this.speedMul;
     const t = this.time;
@@ -393,8 +408,9 @@ export class Game {
       case 'dead': this.updateDead(sdt); break;
       case 'review': this.updateReview(dt); break;
       case 'replay': this.updateReplay(dt); return;
-      case 'cut': this.updateCut(dt); this.stadium.update(t, dt); return;
+      case 'cut': this.updateCut(dt); this.settlePoses(dt); this.stadium.update(t, dt); return;
     }
+    this.settlePoses(sdt);
     if ((this.phase === 'flight' || this.phase === 'live' || this.phase === 'dead') && this.ballMesh.visible) this.rec.tick(sdt, this.ballMesh.position);
     this.updateMeter(dt);
     this.ui.miniField(this);
@@ -402,6 +418,7 @@ export class Game {
     this.stadium.update(t, dt);
   }
 
+  settlePoses(dt) { for (const h of this.humans.values()) if (h.root.parent) h.settle(dt); for (const u of this.umpires) if (u.root.parent) u.settle(dt); }
   animateIdle() {
     const t = this.time;
     if (this.hStriker) this.hStriker.stance(t);
@@ -441,6 +458,7 @@ export class Game {
       const p = (t - this.runTime) / this.strideTime;
       hb.root.position.z = endZ + Math.min(p, 1) * 0.6;
       hb.bowlAction(Math.min(p, 1), this.spin);
+      this.hStriker.stance(this.time, THREE.MathUtils.smoothstep(p, 0.1, 0.62));
       if (p >= 0.62 && !this.ball) this.release();
       // non-striker backs up
       this.hNon.root.position.z = -PITCH + 0.4 + Math.max(0, p - 0.4) * 1.2;
@@ -678,15 +696,14 @@ export class Game {
 
   animateBatter() {
     const ba = this.batAnim, h = this.hStriker;
-    if (!ba) { h.stance(this.time); return; }
-    const p = Math.min(1, (this.time - ba.start) / ba.dur);
+    if (!ba) { h.stance(this.time, this.phase === 'live' || this.phase === 'dead' ? 0 : 1); return; }
+    const p = (this.time - ba.start) / ba.dur;
     if (ba.leave) {
       // shoulder arms: lift bat high
-      h.stance(this.time);
-      h.gripAt(new THREE.Vector3(-0.15, 1.45 * Math.min(1, p * 2.5) + 0.8 * (1 - Math.min(1, p * 2.5)), 0.2), new THREE.Vector3(-0.6, 0.6, -0.3));
-      return;
+      if (p < 3) h.leave(p); else h.watch(this.time, 0); return;
     }
-    h.swing(p, ba.shot, this.time);
+    if (!ba.shot.ball && p < 0.3 && this.ball && this.ball.sim.cross.contact) h.aimAt(ba.shot, this.ballPosAt(this.ball.sim.cross.contact.t));
+    if (p < (ba.shot.action === 'defend' ? 2.4 : 3.4)) h.swing(p, ba.shot, this.time); else h.watch(this.time, ba.shot.theta);
   }
 
   updateLive(dt) {
@@ -710,7 +727,6 @@ export class Game {
       bp = this.throwPos(T);
     } else {
       bp = P.sampleAt(H.samples, T);
-      if (!this.firstBounceDone && H.firstBounce && T >= H.firstBounce.t) { this.firstBounceDone = true; }
     }
     this.placeBall(bp);
     // fielders movement
@@ -1088,7 +1104,7 @@ export class Game {
     else if (this.outcome && this.outcome.wicket && this.outcome.wicket.type !== 'runout') { if (this.deadT > 0.6) this.umpires[0].umpireOut(this.time); }
     else if (this.outcome && this.outcome.boundary) this.umpires[0].umpireSignal(this.outcome.boundary, this.time);
     if (this.outcome && this.outcome.wicket) {
-      this.hStriker.dejected(this.time);
+      (this.outcome.wicket.who === 'nonstriker' ? this.hNon : this.hStriker).dejected(this.time);
       this.hBowler.celebrate(this.time);
     }
     if (this.rv && this.rv.ai && this.deadT > 1.5) { this.startReview(); return; }
@@ -1125,28 +1141,24 @@ export class Game {
     if (r.pl.done) this.endReplay();
   }
   endReplay() { const r = this.replay; if (!r) return; this.ballMesh.scale.setScalar(1); this.replay = null; this.ui.replayTag(null); this.phase = 'idle'; r.done(); }
-  playHighlights(done) { const L = this.clips.slice(); const next = () => { const c = L.shift(); if (!c || this.hlStop) { this.hlStop = false; this.highlighting = false; done(); return; } this.playClip(c, next); }; this.highlighting = true; next(); }
+  playHighlights(done) { const L = this.clips.slice(); const next = () => { const c = L.shift(); if (!c) { this.highlighting = false; done(); return; } this.playClip(c, next); }; this.highlighting = true; next(); }
 
   commitBall() {
     if (this.phase !== 'dead') return;
     this.phase = 'idle';
-    this.signal = null; this.boundaryDone = false; this.stumpsBroken = false; this.throwCaught = false; this.playedOn = false; this.missDone = false; this.firstBounceDone = false;
-    this.batAnim = null; this.swipe = null;
-    const o = this.outcome; this.addMeta(o);
+    const o = this.outcome;
     if (this.practice) {
+      this.addMeta(o);
       const pr = this.practice;
       if (!(o.extra && o.extra.type === 'wd')) pr.balls++;
       pr.runs += o.runs; if (o.wicket) pr.outs++; if (o.boundary === 4) pr.f4++; if (o.boundary === 6) pr.s6++;
       pr.log.push(o.wicket ? 'W' : o.extra ? o.extra.type : String(o.runs)); if (pr.log.length > 12) pr.log.shift();
-      setTimeout(() => this.nextBall(), 700);
+      this.after(0.7, () => this.nextBall());
       return;
     }
-    const inn = R.curInn(this.m), sid = inn.striker, bid = inn.curBowler, r0 = inn.bs[sid].r, w0 = inn.wkts, bw0 = inn.bw[bid].wkts, ov = `${Math.floor(inn.balls / 6)}.${inn.balls % 6 + 1}`;
-    const f = this.field, fid = (o.wicket && o.wicket.fielder) || (f && f.f && f.f.ref && f.f.ref.p.id);
-    const text = describe({ bat: this.striker.name, bowl: this.bowler.name, outcome: o, shot: this.lastShot, ball: this.ball ? this.ball.pl : { len: 6 }, dropped: this.dropped, fielder: fid && this.player(fid) ? this.player(fid).name : null, left: this.leftAlone, pad: this.ball && this.ball.missA && this.ball.missA.hitsPad });
-    inn.com.push([ov, o.wicket ? 'W' : o.extra ? o.extra.type : String(o.runs), text]); if (inn.com.length > 90) inn.com.shift();
+    const inn = R.curInn(this.m), sid = inn.striker, bid = inn.curBowler, r0 = inn.bs[sid].r, w0 = inn.wkts, bw0 = inn.bw[bid].wkts;
+    const { ev, text } = this.scoreBall();
     if (this.settings.commentary !== false) this.ui.commentary(text);
-    const ev = R.applyBall(this.m, o);
     this.save();
     this.ui.updateHUD(this.m);
     const fell = inn.wkts > w0; if (fell) this.ui.wicketCard(this.m, o);
@@ -1155,8 +1167,25 @@ export class Game {
     if (fell && !inn.done && m.userTeam === inn.bat && !m.focus && this.settings.pickBatter !== false && inn.nextIn < inn.order.length) { const g0 = go; go = () => { if (this.m === m) this.ui.pickBatter(m, g0); }; }
     if (Math.floor(r1 / 50) > Math.floor(r0 / 50)) { this.startCut(this.hStriker, 'raiseBat', Math.floor(r1 / 50) * 50 + (inn.bs[sid].out ? '' : '*'), `${this.striker.name} · ${inn.bs[sid].b} balls`, go); return; }
     if (bw1 === 5 && bw0 === 4) { this.startCut(this.hBowler, 'celebrate', 'FIVE WICKETS', `${this.bowler.name} · ${bw1}-${inn.bw[bid].runs}`, go); return; }
-    if (ev.matchDone || ev.inningsDone) setTimeout(go, 1200);
-    else setTimeout(go, o.wicket ? 1300 : 600);
+    this.after(ev.matchDone || ev.inningsDone ? 1.2 : o.wicket ? 1.3 : 0.6, go);
+  }
+
+  // put the finished ball in the book
+  scoreBall() {
+    const o = this.outcome; this.outcome = null; this.addMeta(o);
+    const inn = R.curInn(this.m), ov = `${Math.floor(inn.balls / 6)}.${inn.balls % 6 + 1}`, f = this.field, fid = (o.wicket && o.wicket.fielder) || (f && f.f && f.f.ref && f.f.ref.p.id);
+    const text = describe({ bat: this.striker.name, bowl: this.bowler.name, outcome: o, shot: this.lastShot, ball: this.ball ? this.ball.pl : { len: 6 }, dropped: this.dropped, fielder: fid && this.player(fid) ? this.player(fid).name : null, left: this.leftAlone, pad: this.ball && this.ball.missA && this.ball.missA.hitsPad });
+    inn.com.push([ov, o.wicket ? 'W' : o.extra ? o.extra.type : String(o.runs), text]); if (inn.com.length > 90) inn.com.shift();
+    return { ev: R.applyBall(this.m, o), text };
+  }
+  drop() { this.ball = null; this.outcome = null; this.phase = 'idle'; } // walk away without counting the ball
+  // Leaving or simulating once a ball is decided still counts it, so a wicket cannot be dodged
+  settle() {
+    if (!this.m || this.practice || !this.ball) return;
+    if (this.phase === 'live' && ['catch', 'playedOn', 'boundary'].includes(this.field.kind) && !(this.qte && this.qte.state === 'wait')) this.finishBall();
+    if (this.phase === 'live' && this.runPlan && this.runPlan.runOut) this.finishBall();
+    if (this.phase === 'review' && this.rv) this.finishReview();
+    if (this.outcome && (this.phase === 'dead' || this.phase === 'replay')) { this.scoreBall(); this.phase = 'idle'; this.save(); }
   }
 
   addMeta(o) {
@@ -1190,7 +1219,8 @@ export class Game {
   // ---------- quick sim ----------
   simulate(mode) {
     // mode: 'over' | 'innings' | 'match'
-    const m = this.m; if (!m || this.practice) return;
+    const m = this.m; if (!m || this.practice || m.recorded) return;
+    this.settle(); this.pending = null; this.ballMesh.scale.setScalar(1); this.ui.hideControls(); this.ui.runPanel(null);
     const teams = this.getTeams();
     let guard = 0; const nOv = mode === 'over' ? 1 : /^\d+$/.test(mode) ? +mode : 0; this.endReview(); this.replay = null; this.cut = null; this.ui.liveUI(null); this.ui.replayTag(null); this.ui.milestone(null);
     const startInn = m.cur; const inn0 = R.curInn(m); const startOverBalls = inn0.balls;
@@ -1227,7 +1257,7 @@ export class Game {
   updateCamera(dt) {
     let tp, tl, fov;
     const cam = this.settings.camera || 'broadcast';
-    const base = cam === 'close' ? { pos: new THREE.Vector3(0, 2.4, -26), look: new THREE.Vector3(0, 0.8, -2), fov: 30 } : BOWL_CAM;
+    const base = cam === 'close' ? CLOSE_CAM : BOWL_CAM;
     if (this.phase === 'review') {
       const k = 1 - Math.exp(-dt * 3.5), close = this.rv && this.rv.t > 3; this.camPos.lerp(new THREE.Vector3(0, close ? 1.25 : 2.4, close ? -5.2 : -13), k); this.camLook.lerp(new THREE.Vector3(0, 0.45, -0.4), k); this.camFov += (34 - this.camFov) * k;
     } else if (this.camMode === 'follow' && (this.phase === 'live' || this.phase === 'dead')) {

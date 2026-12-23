@@ -1,4 +1,5 @@
 // Extra screens: modes, records, charts, field editor, live overlays. Mixed into UI.
+import { homeVenue } from './venues.js';
 import * as THREE from 'three';
 import * as R from './rules.js';
 import * as M from './modes.js';
@@ -31,11 +32,11 @@ export function installHub(UI, h) {
     // ================= launch a match that belongs to a mode =================
     launch(cfg) { // { fmt, overs, user, opp, diff, pitch, weather, time, ctx, xi?, focus? }
       const go = () => {
-        this.setup = { format: cfg.fmt, overs: cfg.fmt === 'TEST' ? null : cfg.overs, difficulty: cfg.diff, time: cfg.time || 'day', pitch: cfg.pitch || 'balanced', weather: cfg.weather || 'clear', user: cfg.user, opp: cfg.opp, ctx: cfg.ctx, focus: cfg.focus || null, back: cfg.back };
+        this.setup = { format: cfg.fmt, overs: cfg.fmt === 'TEST' ? null : cfg.overs, difficulty: cfg.diff, time: cfg.time || 'day', pitch: cfg.pitch || 'balanced', weather: cfg.weather || 'clear', user: cfg.user, opp: cfg.opp, ctx: cfg.ctx, focus: cfg.focus || null, venue: cfg.venue || '', back: cfg.back };
         const t = this.teams[cfg.user];
         if (cfg.xi) { this.setup.xi = cfg.xi; this.setup.locked = true; this.setup.keeper = cfg.keeper || this.defaultKeeper(t, cfg.xi); this.toss(); } else this.lineup();
       };
-      if (this.app.loadMatch() && !cfg.force) this.confirm('Another match is in progress. Starting this one replaces it.', go); else go();
+      if (cfg.force) go(); else this.replacing(go);
     },
 
     // ================= career =================
@@ -51,16 +52,16 @@ export function installHub(UI, h) {
         : tab === 'season' ? h('div', {}, c.fixtures.map((x, i) => h('div', { class: 'fix ' + (i === c.idx ? 'me' : '') }, this.teamBadge(T[x.opp], 28), h('div', { class: 'fix-m' }, h('b', {}, `${FM[x.fmt]} ${x.i} of ${x.n} v ${T[x.opp].name}`), h('small', {}, x.res ? `${x.res.text} · you: ${x.res.line}` : `${C.PITCHES[x.pitch].name}, ${C.WEATHER[x.weather].name.toLowerCase()}`)))))
           : h('div', {}, sect(`Skills · ${c.pts} point${c.pts === 1 ? '' : 's'} to spend`, bar('batSkill', 'Batting'), p.style !== '-' ? bar('bowlSkill', 'Bowling') : null, bar('field', 'Fielding')),
             f ? sect('Next match', h('div', { class: 'fix me' }, this.teamBadge(T[f.opp], 34), h('div', { class: 'fix-m' }, h('b', {}, `${FM[f.fmt]} v ${T[f.opp].name}`), h('small', {}, `Match ${f.i} of ${f.n} · ${C.PITCHES[f.pitch].name} pitch, ${C.WEATHER[f.weather].name.toLowerCase()}, ${C.TIMES[f.time].toLowerCase()}`)))) : sect('Season complete', h('p', { class: 'note' }, `Season ${c.season} is done. A new schedule is ready.`)));
-      this.screen(h('div', {}, this.header('My Career', () => this.mainMenu()), card, h('div', { class: 'chips center' }, [['next', 'Player'], ['season', 'Season'], ['stats', 'Stats']].map(([k, l]) => h('button', { class: 'chip ' + (k === tab ? 'sel' : ''), onclick: () => this.careerHub(k) }, l))), body,
+      this.screen(h('div', {}, this.header('Player career', () => this.mainMenu()), card, h('div', { class: 'chips center' }, [['next', 'Player'], ['season', 'Season'], ['stats', 'Stats']].map(([k, l]) => h('button', { class: 'chip ' + (k === tab ? 'sel' : ''), onclick: () => this.careerHub(k) }, l))), body,
         tab === 'next' ? h('p', { class: 'note' }, 'You play only your own part. Everything else is simulated until you are on strike or have the ball.') : null,
         h('button', { class: 'btn ghost wide', onclick: () => this.confirm('Retire this player? The career is deleted.', () => { this.teams[c.tid].players = this.teams[c.tid].players.filter(x => x.id !== c.pid); this.app.saveTeams(); this.app.modes.career = null; this.app.saveModes(); this.mainMenu(); }) }, 'Retire'),
-        f ? this.bottom('Play next match', () => { const xi = M.careerXI(c, T, f.fmt); this.launch({ fmt: f.fmt, overs: f.fmt === 'TEST' ? null : c.short ? (f.fmt === 'T20' ? 10 : 20) : f.fmt === 'T20' ? 20 : 50, user: c.tid, opp: f.opp, diff: c.diff, pitch: f.pitch, weather: f.weather, time: f.time, ctx: { mode: 'career' }, xi, focus: c.pid, back: () => this.careerHub() }); })
+        f ? this.bottom('Play next match', () => { const xi = M.careerXI(c, T, f.fmt); this.launch({ fmt: f.fmt, overs: f.fmt === 'TEST' ? null : c.short ? (f.fmt === 'T20' ? 10 : 20) : f.fmt === 'T20' ? 20 : 50, user: c.tid, opp: f.opp, diff: c.diff, pitch: f.pitch, weather: f.weather, time: f.time, ctx: { mode: 'career' }, venue: c.idx % 2 ? homeVenue(f.opp, T[f.opp], c.idx) : homeVenue(c.tid, T[c.tid], c.idx), xi, focus: c.pid, back: () => this.careerHub() }); })
           : this.bottom(`Start season ${c.season + 1}`, () => { M.nextSeason(c, T); this.app.saveTeams(); this.app.saveModes(); this.careerHub(); })));
     },
     careerSetup() {
       const o = this._ca = this._ca || { name: '', num: 7, tid: this.favNation(), role: 'BAT', bat: 'R', style: 'OB', diff: (this.app.settings.diffBatPace || 'normal'), short: false }; const re = () => { this.careerSetup(); };
       const name = h('input', { class: 'sel-input', type: 'text', maxlength: '24', placeholder: 'First and last name', value: o.name, id: 'car-name', oninput: e => { o.name = e.target.value; } }), num = h('input', { class: 'sel-input', type: 'number', id: 'car-num', value: o.num, oninput: e => { o.num = Math.max(0, Math.min(999, parseInt(e.target.value, 10) || 0)); } });
-      this.screen(h('div', {}, this.header('New Career', () => this.mainMenu()), h('p', { class: 'note' }, 'Create a 19-year-old cricketer, earn your place, and build your skills over the seasons.'),
+      this.screen(h('div', {}, this.header('New player career', () => this.mainMenu()), h('p', { class: 'note' }, 'Create a 19-year-old cricketer, earn your place, and build your skills over the seasons.'),
         sect('Name', name), sect('Shirt number', num), sect('Country', this.teamSelect(o.tid, v => { o.tid = v; })),
         sect('Role', chips(Object.entries(ROLE_NAMES), o.role, v => { o.role = v; re(); })), sect('Batting hand', chips([['R', 'Right'], ['L', 'Left']], o.bat, v => { o.bat = v; re(); })),
         o.role !== 'WK' ? sect('Bowling style', h('select', { class: 'sel-input', onchange: e => { o.style = e.target.value; } }, Object.entries(STYLE_NAMES).filter(([k]) => k !== '-' || o.role === 'BAT').map(([k, l]) => { const e = h('option', { value: k }, l); if (k === o.style) e.selected = true; return e; }))) : null,
@@ -74,7 +75,7 @@ export function installHub(UI, h) {
       const got = this.app.modes.stars = this.app.modes.stars || {}, re = () => this.challenges(); const total = Object.values(got).reduce((a, b) => a + b, 0);
       this.screen(h('div', {}, this.header('Challenges', () => this.mainMenu()), h('p', { class: 'center big-note' }, `${total} of ${M.SCENARIOS.length * 3} stars`), h('div', { class: 'grid2' }, this.teamSelect(o.user, v => { o.user = v; re(); }, o.opp), this.teamSelect(o.opp, v => { o.opp = v; re(); }, o.user)),
         h('div', { class: 'section' }, chips(DIFFS, o.diff, v => { o.diff = v; re(); }), h('p', { class: 'note' }, 'Easy earns 1 star, Normal 2, Hard and Legend 3.')),
-        h('div', { class: 'list' }, M.SCENARIOS.map(s => h('button', { class: 'ch-row', onclick: () => { const go = () => { const m = M.buildScenario(s, this.teams, o.user, o.opp, o.diff); m.name = s.name; this.clearScreens(); this.app.startMatch(m); this.banner(s.name, 'info'); }; if (this.app.loadMatch()) this.confirm('Another match is in progress. Starting this one replaces it.', go); else go(); } },
+        h('div', { class: 'list' }, M.SCENARIOS.map(s => h('button', { class: 'ch-row', onclick: () => { const go = () => { const m = M.buildScenario(s, this.teams, o.user, o.opp, o.diff); m.name = s.name; this.clearScreens(); this.app.startMatch(m); this.banner(s.name, 'info'); }; this.replacing(go); } },
           h('div', { class: 'p-main' }, h('b', {}, s.name), h('span', {}, s.desc), h('small', {}, `${FM[s.fmt]} · ${s.kind === 'chase' ? 'Batting' : 'Bowling'}`)), h('span', { class: 'stars', 'aria-label': `${got[s.id] || 0} of 3 stars` }, '★'.repeat(got[s.id] || 0), h('i', {}, '★'.repeat(3 - (got[s.id] || 0)))))))));
     },
 
@@ -213,7 +214,7 @@ export function installHub(UI, h) {
     // Batting: a small live map of the field, turned the way the camera looks. Tap it for a bigger one with names.
     miniField(g) {
       const e = $('#mini'); if (!e) return; const on = !!g.m && g.userRole() === 'bat' && ['wait', 'runup', 'flight', 'live'].includes(g.phase);
-      if (on !== (e.className === 'show')) e.className = on ? 'show' : ''; if (!on || (this._mf = (this._mf || 0) + 1) % 3) return;
+      if (on !== (e.className === 'show')) e.className = on ? 'show' : ''; if (!on || (this._mini = (this._mini || 0) + 1) % 3) return;
       const c = e.getContext('2d'), k = 104 / 68, X = x => 108 - x * k, Y = z => 108 - (z - FIELD_CZ) * k, dot = (p, r, col) => { c.fillStyle = col; c.beginPath(); c.arc(X(p.x), Y(p.z), r, 0, 7); c.fill(); };
       c.clearRect(0, 0, 216, 216); c.fillStyle = 'rgba(26,82,36,.88)'; c.strokeStyle = '#fff'; c.lineWidth = 2; c.beginPath(); c.arc(108, 108, 66 * k, 0, 7); c.fill(); c.stroke();
       c.strokeStyle = 'rgba(255,255,255,.45)'; c.setLineDash([5, 5]); c.beginPath(); c.arc(108, Y(0), 27.4 * k, Math.PI, 0); c.arc(108, Y(-PITCH), 27.4 * k, 0, Math.PI); c.closePath(); c.stroke(); c.setLineDash([]);
@@ -286,11 +287,14 @@ export function installHub(UI, h) {
       const app = this.app, x = m.ctx, ex = { nodes: [], label: 'Main menu', fn: () => this.mainMenu(), ach: {} }, S0 = app.settings;
       ex.ach.legend = (m.difficulty || (S0.diffBatPace === S0.diffBowl && S0.diffBatSpin === S0.diffBowl ? S0.diffBowl : '')) === 'legend';
       if (m.seriesFix != null && app.series && app.series.id === m.seriesId) return this.finishSeries(m, ex);
-      if (!x) return ex;
+      if (!x) {
+        if (!m.superOver) ex.again = () => { const c = { format: m.format, overs: m.overs, time: m.time, pitch: m.pitch, weather: m.weather, user: m.teamIds[0], opp: m.teamIds[1], back: null, ctx: null, focus: null, locked: false }; this.setup = c; this.toss(); };
+        return ex;
+      }
       if (x.mode === 'mgr') return this.finishMgr(m, ex);
       const won = m.result.winner === m.userTeam;
       if (x.mode === 'career' && app.modes.career && !m.superOver) { const c = app.modes.career, g = M.careerResult(c, m, this.teams, pom && pom.id === c.pid); ex.ach.careerMatches = M.careerMatches(c); ex.nodes.push(h('div', { class: 'xp-box' }, h('h3', { class: 'sub' }, `+${g.xp} XP` + (g.pts ? ` · ${g.pts} skill point${g.pts > 1 ? 's' : ''} earned` : '')), g.lines.map(l => h('div', { class: 'ln' }, h('span', {}, l[0]), h('b', {}, '+' + l[1]))))); app.saveTeams(); }
-      if (x.mode === 'career') { ex.label = 'My career'; ex.fn = () => this.careerHub(); }
+      if (x.mode === 'career') { ex.label = 'Player career'; ex.fn = () => this.careerHub(); }
       if (x.mode === 'scenario') { const s = app.modes.stars = app.modes.stars || {}; if (won) { const n = M.STARS[m.difficulty] || 1; s[x.id] = Math.max(s[x.id] || 0, n); ex.nodes.push(h('p', { class: 'center stars big' }, '★'.repeat(n))); } ex.label = 'Challenges'; ex.fn = () => this.challenges(); const sc = M.SCENARIOS.find(q => q.id === x.id); if (sc) ex.retry = () => { const n = M.buildScenario(sc, this.teams, m.teamIds[0], m.teamIds[1], m.difficulty); n.name = sc.name; app.startMatch(n); }; }
       app.saveModes(); return ex;
     },
