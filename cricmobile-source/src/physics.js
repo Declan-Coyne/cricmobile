@@ -27,8 +27,6 @@ export const PACE_TYPES = {
   in: { name: 'Inswing', short: 'IN' },
   cutter: { name: 'Cutter', short: 'CUT' },
   slower: { name: 'Slower', short: 'SLW' },
-  bouncer: { name: 'Bouncer', short: 'BNC' },
-  yorker: { name: 'Yorker', short: 'YRK' },
 };
 export const SPIN_TYPES = {
   stock: { name: 'Stock', short: 'STK' },
@@ -37,6 +35,12 @@ export const SPIN_TYPES = {
   arm: { name: 'Arm ball', short: 'ARM' },
   wrong: { name: 'Variation', short: 'VAR' },
 };
+// What this bowler can bowl. A left-arm orthodox's variation is the arm ball, so it is only listed once.
+export function deliveryTypes(style) {
+  if (!isSpin(style)) return PACE_TYPES;
+  const { wrong, ...rest } = SPIN_TYPES;
+  return style === 'SLA' ? rest : SPIN_TYPES;
+}
 export function spinVariationName(style) {
   return { OB: 'Doosra', LB: 'Googly', SLA: 'Arm ball', LWS: 'Googly' }[style] || 'Variation';
 }
@@ -66,8 +70,7 @@ export function planDelivery(d) {
     if (t === 'in') { swing = -s * swingMag; dev = rnd(-0.3, 0.2) * s; kmh -= 2; }
     if (t === 'cutter') { dev = (Math.random() < 0.5 ? 1 : -1) * s * (0.6 + 0.8 * skill); kmh -= 12; }
     if (t === 'slower') { kmh *= 0.8; extraH = 0.05; swing = rnd(-0.4, 0.4); }
-    if (t === 'bouncer') { kmh += 2; cor = 0.58; }
-    if (t === 'yorker') { kmh += 1; }
+    if (t !== 'slower') cor += 0.08 * clamp((d.target.len - 8.5) / 1.5, 0, 1); // dug in short, it climbs
   } else {
     const turn = (0.5 + 0.7 * skill) * turnDir(d.style); // ~15-30cm of turn by the time it reaches the bat
     if (t === 'stock') { dev = turn * s; }
@@ -222,6 +225,11 @@ export function resolveContact(o) {
     const r = Math.random();
     if (r < 0.28) return { kind: 'edge', inside: true, v: dirVec(-(Math.PI - rnd(0.3, 1.2)), ballSpeed * 0.3, -0.08, s) };
     if (o.late || r < 0.75) {
+      if (o.nick) {
+        // genuine nick: mostly fine and quick, some carry to the cordon and some drop short
+        const fine = Math.random() < 0.78;
+        return { kind: 'edge', v: dirVec(Math.PI - (fine ? rnd(0.0, 0.3) * (ballSpeed < 24 ? 1.35 : 1) : rnd(0.3, 0.8)), ballSpeed * rnd(0.62, 0.85), rnd(-0.04, 0.24), s) };
+      }
       // outside edge, flies behind on off side
       const th = Math.PI - rnd(0.15, 0.85);
       const sp = ballSpeed * rnd(0.45, 0.75);
@@ -294,9 +302,10 @@ export function simulateHit(p0, v0) {
 export function planFielding(hit, fielders) {
   const S = hit.samples;
   let best = null;
+  const b0 = S[Math.min(5, S.length - 1)], wk = fielders.find(f => f.keeper), up = wk && wk.z < 3; // up to the stumps there is no time to dive for a nick
   for (const f of fielders) {
     const react = f.keeper ? 0.12 : 0.28;
-    const reach = f.keeper ? 1.6 : 1.25;
+    const cordon = f.z > 4 && Math.hypot(f.x, f.z) < 18 && b0.z > S[0].z, slip = wk && !up && !f.keeper && f.z > 8 && Math.abs(f.x - wk.x) < 5 && Math.abs(f.z - wk.z) < 4;
     let missUntil = -1;
     for (let i = 1; i < S.length; i++) {
       const b = S[i];
@@ -305,7 +314,8 @@ export function planFielding(hit, fielders) {
       if (f.keeper && b.z < S[i - 1].z && b.t < 1.2) continue; // ball moving away from keeper
       if (best && b.t >= best.t) break;
       if (b.y > 3.0) continue;
-      const d = Math.hypot(b.x - f.x, b.z - f.z);
+      if (slip && b.air && Math.abs(b.x - wk.x) < Math.abs(b.x - f.x)) continue; // the keeper's catch
+      const reach = f.keeper ? (up && b.t < 0.6 ? 0.3 : 1.6) : 1.25, d = Math.hypot(b.x - f.x, b.z - f.z);
       const need = Math.max(0, d - reach);
       const avail = Math.max(0, b.t - react) * f.speed;
       if (need > avail) continue;
@@ -318,7 +328,7 @@ export function planFielding(hit, fielders) {
         // catch chance
         let pc = 0.93 + (f.fld - 78) / 150 - Math.max(0, bs - 18) * 0.012 - effort * 0.22 - (need > 0.6 ? 0.08 : 0);
         if (b.y < 0.35) pc -= 0.18;
-        if (f.keeper) pc += 0.04;
+        if (f.keeper) pc += 0.04; else if (cordon) pc += 0.1; // slips are specialists
         pc = clamp(pc, 0.08, 0.98);
         const caught = Math.random() < pc;
         best = { kind: caught ? 'catch' : 'drop', f, t: b.t, p: { x: b.x, y: b.y, z: b.z }, pc, i };
@@ -439,22 +449,39 @@ export function nearestPos(u, z) {
   for (const [n, p] of Object.entries(POS)) { const e = Math.hypot(p[0] - u, p[1] - z); if (e < d) { d = e; best = n; } }
   return best;
 }
+// Named spots for the field editor, [label, name]
+export const FIELD_SPOTS = [
+  ['Close', [['1st slip', 'slip1'], ['2nd slip', 'slip2'], ['3rd slip', 'slip3'], ['Gully', 'gully'], ['Silly point', 'sillyPoint'], ['Short leg', 'shortLeg'], ['Leg slip', 'legSlip'], ['Leg gully', 'legGully']]],
+  ['Ring', [['Point', 'point'], ['Back. point', 'backPoint'], ['Cover', 'cover'], ['Extra cover', 'extraCover'], ['Mid off', 'midOff'], ['Mid on', 'midOn'], ['Midwicket', 'midWicket'], ['Square leg', 'squareLeg'], ['Short fine', 'shortFine']]],
+  ['Deep', [['Third man', 'thirdMan'], ['Deep point', 'deepPoint'], ['Sweeper', 'sweeper'], ['Deep cover', 'deepCover'], ['Long off', 'longOff'], ['Long on', 'longOn'], ['Cow corner', 'cowCorner'], ['Deep mid', 'deepMid'], ['Deep square', 'deepSquare'], ['Fine leg', 'fineLeg']]],
+];
+export const spotAt = name => POS[name].slice();
 export const FIELD_PRESETS = ['Attacking', 'Balanced', 'Defensive'];
 
-// limit: { key, max } from conditions.fieldLimit. custom: [[u, z] x 9] overrides the preset when legal.
-export function fieldPositions(format, spin, limit, offSign, preset, custom) {
+// limit: { key, max } from conditions.fieldLimit. custom: [[u, z] x 9] overrides the preset; if too many are
+// out for the current limit, the ones nearest the ring come in. keeperZ brings the slips up with the keeper.
+export function fieldPositions(format, spin, limit, offSign, preset, custom, keeperZ) {
   const kind = spin ? 'spin' : 'pace', K = spin ? 'Spin' : 'Pace';
+  let spots;
   if (custom) {
-    const pos = custom.map(([u, z]) => ({ name: nearestPos(u, z), x: u * offSign, z }));
-    if (countOutside(pos) <= limit.max) return pos;
+    spots = custom.map(([u, z]) => ({ name: nearestPos(u, z), x: u, z }));
+    const depth = p => Math.hypot(p.x, p.z - clamp(p.z, -PITCH, 0));
+    const out = spots.filter(p => outsideRing(p.x, p.z)).sort((a, b) => depth(a) - depth(b));
+    for (const p of out.slice(0, Math.max(0, out.length - limit.max))) { const cz = clamp(p.z, -PITCH, 0), k = 26.5 / depth(p); p.x *= k; p.z = cz + (p.z - cz) * k; p.name = nearestPos(p.x, p.z); }
+  } else {
+    let names;
+    if (format === 'TEST') names = preset === 'Attacking' ? FIELDS.TEST[kind] : preset === 'Defensive' ? FIELDS.TEST['def' + K] : FIELDS.TEST['bal' + K];
+    else {
+      const set = FIELDS[format][limit.key] || FIELDS[format].mid;
+      names = preset === 'Attacking' ? LO_ATT[kind][2] : preset === 'Defensive' ? (LO_DEF[kind][limit.max] || LO_DEF[kind][5]) : set[kind];
+    }
+    spots = names.map(n => ({ name: n, x: POS[n][0], z: POS[n][1] }));
   }
-  let names;
-  if (format === 'TEST') names = preset === 'Attacking' ? FIELDS.TEST[kind] : preset === 'Defensive' ? FIELDS.TEST['def' + K] : FIELDS.TEST['bal' + K];
-  else {
-    const set = FIELDS[format][limit.key] || FIELDS[format].mid;
-    names = preset === 'Attacking' ? LO_ATT[kind][2] : preset === 'Defensive' ? (LO_DEF[kind][limit.max] || LO_DEF[kind][5]) : set[kind];
-  }
-  return names.map(n => ({ name: n, x: POS[n][0] * offSign, z: POS[n][1] }));
+  return spots.map(p => {
+    let z = p.z;
+    if (keeperZ != null && /^(slip\d|gully)$/.test(p.name) && Math.hypot(p.x - POS[p.name][0], z - POS[p.name][1]) < 3) z *= keeperZ < 5 ? (p.name === 'gully' ? 0.45 : 0.32) : (keeperZ - 1) / 16;
+    return { name: p.name, x: p.x * offSign, z };
+  });
 }
 
 export function posLabel(name) {

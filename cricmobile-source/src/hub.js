@@ -6,7 +6,7 @@ import * as SR from './series.js';
 import * as C from './conditions.js';
 import { ACHIEVEMENTS, matchTotals } from './stats.js';
 import { ROLE_NAMES, STYLE_NAMES, styleHand } from './data.js';
-import { FIELD_PRESETS, fieldPositions, posLabel, nearestPos, outsideRing, PITCH, FIELD_CZ, BOUNDARY_R, BALL_R } from './physics.js';
+import { FIELD_PRESETS, FIELD_SPOTS, spotAt, fieldPositions, posLabel, nearestPos, outsideRing, PITCH, FIELD_CZ, BOUNDARY_R, BALL_R } from './physics.js';
 
 const $ = s => document.querySelector(s);
 const FM = { T20: 'T20', ODI: 'ODI', TEST: 'Test' };
@@ -150,16 +150,56 @@ export function installHub(UI, h) {
       const keys = [...FIELD_PRESETS, 'Custom 1', 'Custom 2', 'Custom 3'];
       const md = this.modal('Set the field', h('div', {}, lim.name ? h('p', { class: 'note' }, `${lim.name}: up to ${lim.max} fielders outside the ring.`) : null, h('div', { class: 'f-grid' }, keys.map(k => { const c = /^Custom/.test(k), has = !c || st.customFields[k]; return h('div', { class: 'f-tile ' + (g.fieldPreset === k ? 'sel' : '') }, h('button', { class: 'f-pick', onclick: () => { md.close(); if (!has) { this.fieldEditor(k, done); return; } g.fieldPreset = k; done(); } }, has ? mini(k) : h('div', { class: 'f-new' }, '+'), h('span', {}, k)), c && has ? h('button', { class: 'f-edit', onclick: () => { md.close(); this.fieldEditor(k, done); } }, 'Edit') : null); }))), [{ label: 'Close' }], { cls: 'wide' });
     },
+    // Tap a fielder, then tap a spot or a named position. Dragging moves the fielder without it sitting under the finger.
     fieldEditor(key, done) {
-      const g = this.game, st = this.app.settings, lim = C.fieldLimit(g.m);
-      const pos = (st.customFields[key] || fieldPositions(g.m.format, g.spin, lim, 1, 'Balanced').map(p => [p.x, p.z])).map(p => p.slice());
-      const info = h('p', { class: 'note center' }), s = svg('svg', { viewBox: '-72 -82 144 144', class: 'f-ed' }, svg('circle', { cx: 0, cy: FIELD_CZ, r: 66, fill: '#235c2a', stroke: '#fff', 'stroke-width': 0.6 }), svg('path', { d: `M-27.4 ${-PITCH}A27.4 27.4 0 0 1 27.4 ${-PITCH}V0A27.4 27.4 0 0 1 -27.4 0Z`, fill: 'none', stroke: 'rgba(255,255,255,.6)', 'stroke-width': 0.5, 'stroke-dasharray': '2 2' }), svg('rect', { x: -1.5, y: -20, width: 3, height: 20, fill: '#cdb98a' }), svg('text', { x: -68, y: -74, class: 'ft' }, 'Leg'), svg('text', { x: 68, y: -74, 'text-anchor': 'end', class: 'ft' }, 'Off'));
-      const dots = pos.map((p, i) => { const c = svg('circle', { r: 3.4 }), hit = svg('circle', { r: 8, fill: 'transparent' }), t = svg('text', { class: 'ft', 'text-anchor': 'middle' }); const G = svg('g', {}, c, t, hit); s.append(G); return { G, c, hit, t }; });
-      const draw = () => { let out = 0; pos.forEach((p, i) => { const o = outsideRing(p[0], p[1]); if (o) out++; dots[i].G.setAttribute('transform', `translate(${p[0]} ${p[1]})`); dots[i].c.setAttribute('fill', o ? '#ffd23f' : '#fff'); const low = p[1] < -66 || pos.some((q, j) => j !== i && Math.abs(q[0] - p[0]) < 17 && p[1] - q[1] > 0 && p[1] - q[1] < 13); dots[i].t.setAttribute('y', low ? 8 : -5); dots[i].t.textContent = posLabel(nearestPos(p[0], p[1])); }); info.textContent = `${out} outside the ring` + (g.m.format === 'TEST' ? '' : `, ${lim.max} allowed right now`); info.classList.toggle('warn-t', out > lim.max); };
-      let drag = -1; const at = e => { const b = s.getBoundingClientRect(); return [(e.clientX - b.left) / b.width * 144 - 72, (e.clientY - b.top) / b.height * 144 - 82]; };
-      s.addEventListener('pointerdown', e => { const [x, z] = at(e); let d = 12; drag = -1; pos.forEach((p, i) => { const q = Math.hypot(p[0] - x, p[1] - z); if (q < d) { d = q; drag = i; } }); if (drag >= 0) { s.setPointerCapture(e.pointerId); e.preventDefault(); } });
-      s.addEventListener('pointermove', e => { if (drag < 0) return; let [x, z] = at(e); const d = Math.hypot(x, z - FIELD_CZ); if (d > 63.5) { x *= 63.5 / d; z = FIELD_CZ + (z - FIELD_CZ) * 63.5 / d; } if (Math.abs(x) < 2.6 && z > -21.5 && z < 1.5) x = x < 0 ? -2.6 : 2.6; pos[drag] = [+x.toFixed(1), +z.toFixed(1)]; draw(); }); for (const n of ['pointerup', 'pointercancel']) s.addEventListener(n, () => { drag = -1; });
-      draw(); this.modal(key, h('div', {}, h('p', { class: 'note' }, 'Drag your nine fielders. The bowler runs in from the top, the batter is at the bottom of the pitch. The field flips for left-handers.'), s, info), [{ label: 'Cancel', fn: done }, { label: 'Save field', cls: 'gold', fn: () => { st.customFields[key] = pos; this.app.saveSettings(); g.fieldPreset = key; done(); } }], { cls: 'wide' });
+      const g = this.game, st = this.app.settings, lim = C.fieldLimit(g.m), clampTo = (x, z) => {
+        const d = Math.hypot(x, z - FIELD_CZ); if (d > 63.5) { x *= 63.5 / d; z = FIELD_CZ + (z - FIELD_CZ) * 63.5 / d; }
+        if (Math.abs(x) < 2.6 && z > -21.5 && z < 1.5) x = x < 0 ? -2.6 : 2.6; return [+x.toFixed(1), +z.toFixed(1)];
+      };
+      const preset = k => fieldPositions(g.m.format, g.spin, lim, 1, k).map(p => [p.x, p.z]);
+      let pos = (st.customFields[key] || preset(FIELD_PRESETS.includes(g.fieldPreset) ? g.fieldPreset : 'Balanced')).map(p => p.slice()), sel = 0, zoom = false;
+      const info = h('p', { class: 'note center' }), who = h('b', {}), s = svg('svg', { class: 'f-ed' }, svg('circle', { cx: 0, cy: FIELD_CZ, r: 66, fill: '#235c2a', stroke: '#fff', 'stroke-width': 0.6 }), svg('path', { d: `M-27.4 ${-PITCH}A27.4 27.4 0 0 1 27.4 ${-PITCH}V0A27.4 27.4 0 0 1 -27.4 0Z`, fill: 'none', stroke: 'rgba(255,255,255,.6)', 'stroke-width': 0.5, 'stroke-dasharray': '2 2' }), svg('rect', { x: -1.5, y: -20, width: 3, height: 20, fill: '#cdb98a' }), svg('circle', { cx: 0.3, cy: 17, r: 1.2, fill: '#8a97b3' }));
+      const sides = [svg('text', { class: 'ft' }, 'Leg'), svg('text', { 'text-anchor': 'end', class: 'ft' }, 'Off')]; s.append(...sides);
+      const dots = pos.map(() => { const halo = svg('circle', { fill: 'none', stroke: '#fff' }), c = svg('circle', {}), t = svg('text', { class: 'ft', 'text-anchor': 'middle' }), G = svg('g', {}, halo, c, t); s.append(G); return { G, halo, c, t }; });
+      const view = () => zoom ? [-24, -23, 48] : [-72, -82, 144], near = (x, z) => pos.map((p, i) => [Math.hypot(p[0] - x, p[1] - z), i]).filter(d => d[0] < view()[2] * 0.075).sort((a, b) => a[0] - b[0]).map(d => d[1]);
+      const zb = h('button', { class: 'chip', onclick: () => { zoom = !zoom; draw(); } }), spots = [];
+      const go = name => { const to = spotAt(name), j = pos.findIndex((p, i) => i !== sel && Math.hypot(p[0] - to[0], p[1] - to[1]) < 0.5); if (j >= 0) pos[j] = pos[sel]; pos[sel] = to; draw(); };
+      const draw = () => {
+        const [vx, vy, vw] = view(), k = vw / 144; s.setAttribute('viewBox', `${vx} ${vy} ${vw} ${vw}`); zb.textContent = zoom ? 'Whole field' : 'Zoom in on slips';
+        sides.forEach((t, i) => { t.setAttribute('x', i ? vx + vw - 4 * k : vx + 4 * k); t.setAttribute('y', vy + 8 * k); t.style.fontSize = 4.6 * k + 'px'; });
+        let out = 0;
+        pos.forEach((p, i) => {
+          const o = outsideRing(p[0], p[1]), d = dots[i], on = i === sel; if (o) out++;
+          d.G.setAttribute('transform', `translate(${p[0]} ${p[1]})`); d.c.setAttribute('r', (on ? 4.2 : 3.2) * k); d.c.setAttribute('fill', on ? '#ff8a00' : o ? '#ffd23f' : '#fff');
+          d.halo.setAttribute('r', on ? 6.4 * k : 0); d.halo.setAttribute('stroke-width', 0.8 * k);
+          const crowd = pos.some((q, j) => j !== i && (j === sel || j < i) && !on && Math.abs(q[0] - p[0]) < 15 * k && Math.abs(q[1] - p[1]) < 5 * k);
+          const low = p[1] < vy + 14 * k || pos.some((q, j) => j !== i && Math.abs(q[0] - p[0]) < 17 * k && p[1] - q[1] > 0 && p[1] - q[1] < 13 * k);
+          d.t.style.fontSize = 4.6 * k + 'px'; d.t.setAttribute('y', (low ? (on ? 11.5 : 8) : (on ? -7.5 : -5)) * k); d.t.textContent = crowd ? '' : posLabel(nearestPos(p[0], p[1]));
+        });
+        s.append(dots[sel].G); // selected on top
+        who.textContent = posLabel(nearestPos(...pos[sel]));
+        for (const [b, n] of spots) { const to = spotAt(n), at = pos.findIndex(p => Math.hypot(p[0] - to[0], p[1] - to[1]) < 0.5); b.classList.toggle('sel', at === sel); b.classList.toggle('used', at >= 0 && at !== sel); }
+        info.textContent = `${out} outside the ring` + (g.m.format === 'TEST' ? '' : out > lim.max ? `, only ${lim.max} allowed right now. Extras will come in to the ring` : `, ${lim.max} allowed right now`); info.classList.toggle('warn-t', out > lim.max);
+      };
+      let d = null; const at = e => { const b = s.getBoundingClientRect(), v = view(); return [(e.clientX - b.left) / b.width * v[2] + v[0], (e.clientY - b.top) / b.height * v[2] + v[1]]; };
+      s.addEventListener('pointerdown', e => { if (d) return; e.preventDefault(); s.setPointerCapture(e.pointerId); const [x, z] = at(e); d = { id: e.pointerId, x, z, cx: e.clientX, cy: e.clientY, near: near(x, z), moved: false }; });
+      s.addEventListener('pointermove', e => {
+        if (!d || e.pointerId !== d.id) return;
+        if (!d.moved) { if (Math.hypot(e.clientX - d.cx, e.clientY - d.cy) < 7) return; d.moved = true; if (d.near.length && !d.near.includes(sel)) sel = d.near[0]; d.from = pos[sel].slice(); }
+        const [x, z] = at(e); pos[sel] = clampTo(d.from[0] + x - d.x, d.from[1] + z - d.z); draw();
+      });
+      s.addEventListener('pointerup', e => {
+        if (!d || e.pointerId !== d.id) return; const q = d; d = null; if (q.moved) return;
+        if (q.near.length) sel = q.near[(q.near.indexOf(sel) + 1) % q.near.length]; else pos[sel] = clampTo(q.x, q.z); // tapping a bunch again picks the next one
+        draw();
+      });
+      s.addEventListener('pointercancel', () => { d = null; });
+      const rows = FIELD_SPOTS.map(([l, L]) => h('div', { class: 'f-row' }, h('span', {}, l), h('div', { class: 'chips scroll' }, L.map(([t, n]) => { const b = h('button', { class: 'chip', onclick: () => go(n) }, t); spots.push([b, n]); return b; }))));
+      this.modal(key, h('div', { class: 'f-edit-b' }, h('p', { class: 'note' }, 'Tap a fielder, then tap where they should go. Or drag to fine-tune.'), s, info,
+        h('div', { class: 'f-row top' }, h('span', { class: 'f-who' }, 'Moving ', who), zb), rows,
+        h('div', { class: 'f-row' }, h('span', {}, 'Reset'), h('div', { class: 'chips scroll' }, FIELD_PRESETS.map(k => h('button', { class: 'chip', onclick: () => { pos = preset(k); draw(); } }, k))))),
+        [{ label: 'Cancel', fn: done }, { label: 'Save field', cls: 'gold', fn: () => { st.customFields[key] = pos; this.app.saveSettings(); g.fieldPreset = key; done(); } }], { cls: 'wide' });
+      draw();
     },
 
     // ================= in-play overlays =================

@@ -13,6 +13,7 @@ import { describe, shotName } from './commentary.js';
 import { stepSim } from './modes.js';
 
 const { PITCH, BALL_R } = P;
+const AIM_CAM = { pos: new THREE.Vector3(0, 6.6, -29), look: new THREE.Vector3(0, 0, -9), fov: 25 }; // higher and closer while placing the marker
 const BOWL_CAM = { pos: new THREE.Vector3(0, 3.6, -30), look: new THREE.Vector3(0, 0.7, -2.2), fov: 27 };
 const DIVE_FROM = 0.4, DIVE_LEN = 0.2, DIVE_DOWN = 0.9; // when a dive may start and how far it carries (share of a run), then seconds to get up
 const SWING_T = 0.13; // time from swipe to bat arriving
@@ -42,18 +43,15 @@ export class Game {
     this.trail = new THREE.Line(tg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
     this.trail.frustumCulled = false; this.scene.add(this.trail); this.trail.visible = false;
     // pitch target marker (bowling) & pitch marker (batting assist)
-    this.target = this.makeMarker('#ffd23f', 0.22); this.scene.add(this.target); this.target.visible = false;
+    this.target = this.makeMarker('#ffd23f', 0.26); this.target.scale.z = 1.5; this.scene.add(this.target); this.target.visible = false;
     this.pitchMark = this.makeMarker('#ffffff', 0.14); this.scene.add(this.pitchMark); this.pitchMark.visible = false;
     this.zones = this.makeZones(); this.scene.add(this.zones); this.zones.visible = false;
-    this.raycaster = new THREE.Raycaster();
-    this.groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     this.umpires = [this.makeUmpire(), this.makeUmpire()];
     this.umpires.forEach(u => this.scene.add(u.root));
     this.fieldPreset = 'Balanced';
     this.deliveryType = 'stock';
-    this.aim = { u: 0.15, len: 6 };
     this.speedMul = 1;
-    this.fx = new FX(this.scene); this.rec = new Recorder(); this.clips = []; this.round = false;
+    this.fx = new FX(this.scene); this.rec = new Recorder(); this.clips = [];
     this.stadium.onBreak = (end, x, speed) => { this.rec.event({ k: 'stumps', end, x, speed }); if (this.stadium.led) this.fx.bails(end ? -PITCH : 0); };
   }
 
@@ -240,7 +238,7 @@ export class Game {
     this.hBowler = this.getHuman(this.bowler.id, 'bowl');
     this.hBowler.setMirror(this.bowler.bowlHand === 'L');
     this.scene.add(this.hBowler.root);
-    this.isRound = this.userRole() === 'bowl' ? this.round : this.aiRound();
+    this.isRound = this.userRole() === 'bowl' ? !!this.plan().round : this.aiRound();
     this.releaseSide = (this.bowler.bowlHand === 'L' ? 1 : -1) * (this.isRound ? -1 : 1);
     const kmh = { RF: 1, LF: 1, RFM: 0.85, LFM: 0.85, RM: 0.65, LM: 0.65 }[this.bowler.style] || 0.3;
     this.runLen = spin ? 6 : 8 + kmh * 14;
@@ -261,9 +259,11 @@ export class Game {
     const others = m.xi[inn.bowl].filter(p => p !== this.bowler.id && p !== kid);
     const limit = C.fieldLimit(m); this.fieldLim = limit;
     const mine = this.userRole() === 'bowl'; const cf = mine && /^Custom/.test(this.fieldPreset) ? (this.settings.customFields || {})[this.fieldPreset] : null;
-    if (cf && P.countOutside(cf.map(([u, z]) => ({ x: u, z }))) > limit.max) this.ui.toast(`${limit.name}: only ${limit.max} allowed outside the ring, using Balanced`, 2200);
+    const over = cf ? P.countOutside(cf.map(([u, z]) => ({ x: u, z }))) - limit.max : 0, note = over > 0 ? [this.fieldPreset, limit.key, m.cur].join() : '';
+    if (note && note !== this._fieldNote) this.ui.toast(`${limit.name}: ${over} of your deep fielders brought inside the ring`, 2600);
+    this._fieldNote = note;
     const preset = mine ? (/^Custom/.test(this.fieldPreset) ? 'Balanced' : this.fieldPreset) : this.aiField(inn);
-    const pos = P.fieldPositions(m.format, spin, limit, this.s, preset, cf);
+    const pos = P.fieldPositions(m.format, spin, limit, this.s, preset, cf, this.keeperZ);
     // assign best fielders to catching positions
     const sorted = others.map(id => this.player(id)).sort((a, b) => b.field - a.field);
     this.fielders = [];
@@ -288,9 +288,9 @@ export class Game {
     const role = this.userRole();
     if (role === 'bowl') {
       this.phase = 'aim';
-      this.aim = this.defaultAim(this.deliveryType);
       this.updateTargetMarker();
       this.target.visible = true;
+      this.camPos.copy(AIM_CAM.pos); this.camLook.copy(AIM_CAM.look); this.camFov = AIM_CAM.fov;
       this.ui.showBowlControls(this);
     } else {
       this.phase = 'wait';
@@ -315,21 +315,23 @@ export class Game {
     this.rec.start(L.map(([key, h]) => ({ key, h }))); this.rec.mark('side', this.s);
   }
 
-  defaultAim(type) {
-    const d = { stock: [0.15, this.spin ? 4.6 : 6.2], out: [0.12, 6], in: [0.0, 5.5], cutter: [0.1, 6.5], slower: [0.12, 5.5], bouncer: [0.0, 10.6], yorker: [0.0, 1.1], flight: [0.1, 3.8], quick: [0.0, 5.2], arm: [0.0, 4.5], wrong: [0.1, 4.5] }[type] || [0.15, 6];
-    return { u: d[0], len: d[1] };
+  // Each bowler keeps their own marker and side of the wicket for the whole match (saved with it)
+  plan() {
+    const all = this.m.plans || (this.m.plans = {}), id = this.bowler.id;
+    return all[id] || (all[id] = { u: 0.15, len: this.spin ? 4.6 : 6.2, round: false });
   }
-  updateTargetMarker() { this.target.position.set(this.aim.u * this.s, 0.02, -this.aim.len); }
-  setAimFromScreen(nx, ny) {
-    this.raycaster.setFromCamera(new THREE.Vector2(nx, ny), this.camera);
-    const p = new THREE.Vector3();
-    if (this.raycaster.ray.intersectPlane(this.groundPlane, p)) {
-      const x = THREE.MathUtils.clamp(p.x, -1.6, 1.6), z = THREE.MathUtils.clamp(p.z, -12.5, -0.1);
-      this.aim = { u: x * this.s, len: -z };
-      this.updateTargetMarker();
-    }
+  updateTargetMarker() { const a = this.plan(); this.target.position.set(a.u * this.s, 0.02, -a.len); }
+  // Drag anywhere: the marker moves with the finger instead of jumping under it. fx, fy = share of the screen width moved.
+  dragAim(fx, fy) {
+    const a = this.plan();
+    a.u = P.clamp(a.u - fx * 3.4 * this.s, -1.6, 1.6); a.len = P.clamp(a.len + fy * 11, 0.1, 12.5);
+    this.updateTargetMarker(); this.ui.aimLabel(this.aimText());
   }
-  setDeliveryType(t) { this.deliveryType = t; this.aim = this.defaultAim(t); this.updateTargetMarker(); }
+  aimText() {
+    const { u, len } = this.plan();
+    return (len < 1.6 ? 'Yorker' : len < 4 ? 'Full' : len < 7.5 ? 'Good length' : len < 9.5 ? 'Short' : 'Bouncer') + ' · ' + (u > 0.75 ? 'wide of off' : u > 0.14 ? 'outside off' : u > -0.14 ? 'at the stumps' : 'down leg');
+  }
+  setDeliveryType(t) { this.deliveryType = t; }
 
   // user pressed BOWL
   startRunUp() {
@@ -435,7 +437,7 @@ export class Game {
     const role = this.userRole();
     let type, target, err, pace = 1, noBall = false;
     if (role === 'bowl') {
-      type = this.deliveryType; target = { ...this.aim };
+      type = this.deliveryType; target = { ...this.plan() };
       const v = this.meter && this.meter.locked != null ? this.meter.locked : (0.5 + (Math.random() < 0.5 ? -1 : 1) * 0.45);
       err = Math.min(1, Math.abs(v - 0.5) / 0.45);
       if (this.meter && this.meter.locked == null) err = Math.max(err, 0.8);
@@ -567,10 +569,10 @@ export class Game {
   resolveContact(tr, p) {
     this.resolved = true;
     const b = this.ball, sim = b.sim, c = sim.cross.contact, s = this.s;
-    let q, action, theta, late;
+    let q, action, theta, late, nick;
     const uC = c.x * s, yC = c.y;
     if (tr.ai) {
-      ({ q, action, theta, late } = this.aiShot);
+      ({ q, action, theta, late, nick } = this.aiShot);
     } else {
       action = this.swipe.action; theta = this.swipe.theta;
       const a = Math.abs(tr.dtE), w = tr.w;
@@ -593,7 +595,7 @@ export class Game {
     }
     // reach check
     if (Math.abs(uC - 0.05) > 1.05 && action !== 'leave') q = Math.min(q, 0.1);
-    const res = P.resolveContact({ action, theta, q, late, ballV: { x: c.vx, y: c.vy, z: c.vz }, offSign: s, batSkill: this.striker.batSkill });
+    const res = P.resolveContact({ action, theta, q, late, nick, ballV: { x: c.vx, y: c.vy, z: c.vz }, offSign: s, batSkill: this.striker.batSkill });
     if (res.kind === 'miss') { return; }
     if (res.kind === 'edge' && res.inside) {
       // inside edge onto pad / stumps
@@ -1230,7 +1232,7 @@ export class Game {
       const k = 1 - Math.exp(-dt * 2.5);
       this.camPos.lerp(tp, k); this.camLook.lerp(tl, 1 - Math.exp(-dt * 6)); this.camFov += (fov - this.camFov) * k;
     } else {
-      tp = base.pos; tl = base.look; fov = base.fov;
+      const v = this.phase === 'aim' ? AIM_CAM : base; tp = v.pos; tl = v.look; fov = v.fov;
       const k = 1 - Math.exp(-dt * 3);
       this.camPos.lerp(tp, k); this.camLook.lerp(tl, k); this.camFov += (fov - this.camFov) * k;
     }
