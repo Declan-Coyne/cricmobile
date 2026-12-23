@@ -8,6 +8,8 @@ const THIGH = 0.45, SHIN = 0.45, HIP_Y = 0.98, ANKLE = 0.06;
 let batMat = null;
 const _m = new THREE.Matrix4(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _x = new THREE.Vector3(), _y = new THREE.Vector3(), _z = new THREE.Vector3(), _q1 = new THREE.Quaternion();
 
+const _d = new THREE.Vector3(), _n = new THREE.Vector3(), _u = new THREE.Vector3(), _w = new THREE.Vector3(), _X = new THREE.Vector3(), _Y = new THREE.Vector3(), _Z = new THREE.Vector3(), _M = new THREE.Matrix4();
+
 export class Human {
   // o: { shirt, pants, trim, capColor, skin, hair, hs, beard, seed, cm, build, name, num, team, head, pads, gloves, keeper, bat, longSleeve, umpire, shades, baggy }
   constructor(o) {
@@ -53,28 +55,20 @@ export class Human {
 
   // Two-bone IK: place hand at target (in chest-local coords); elbow bends towards pole
   armIK(side, target) {
-    const a = this.arms[side];
-    const S = a.sh.position;
-    const d = new THREE.Vector3().copy(target).sub(S);
-    let len = THREE.MathUtils.clamp(d.length(), 0.08, UP + LO - 0.002);
+    const a = this.arms[side], S = a.sh.position, d = _d.copy(target).sub(S), len = THREE.MathUtils.clamp(d.length(), 0.08, UP + LO - 0.002);
     d.normalize();
-    const cosS = (UP * UP + len * len - LO * LO) / (2 * UP * len);
-    const sOff = Math.acos(THREE.MathUtils.clamp(cosS, -1, 1));
-    const pole = new THREE.Vector3(side === 'L' ? 0.5 : -0.5, -1, -0.35);
-    const n = pole.sub(d.clone().multiplyScalar(pole.dot(d)));
+    const sOff = Math.acos(THREE.MathUtils.clamp((UP * UP + len * len - LO * LO) / (2 * UP * len), -1, 1));
+    const n = _n.set(side === 'L' ? 0.5 : -0.5, -1, -0.35); n.addScaledVector(d, -n.dot(d));
     if (n.lengthSq() < 1e-6) n.set(0, 0, -1);
     n.normalize();
-    const u = d.clone().multiplyScalar(Math.cos(sOff)).add(n.clone().multiplyScalar(Math.sin(sOff)));
-    const E = S.clone().add(u.clone().multiplyScalar(UP));
-    const w = new THREE.Vector3().copy(target).sub(E).normalize();
-    const Y = u.clone().negate();
-    let Z = w.clone().sub(u.clone().multiplyScalar(w.dot(u)));
-    if (Z.lengthSq() < 1e-6) Z = n.clone(); 
+    const u = _u.copy(d).multiplyScalar(Math.cos(sOff)).addScaledVector(n, Math.sin(sOff));
+    const w = _w.copy(target).sub(S).addScaledVector(u, -UP).normalize();
+    const Y = _Y.copy(u).negate(), Z = _Z.copy(w).addScaledVector(u, -w.dot(u));
+    if (Z.lengthSq() < 1e-6) Z.copy(n);
     Z.normalize().negate();
-    const X = new THREE.Vector3().crossVectors(Y, Z).normalize();
+    const X = _X.crossVectors(Y, Z).normalize();
     Z.crossVectors(X, Y).normalize();
-    const M = new THREE.Matrix4().makeBasis(X, Y, Z);
-    a.sh.quaternion.setFromRotationMatrix(M);
+    a.sh.quaternion.setFromRotationMatrix(_M.makeBasis(X, Y, Z));
     a.el.rotation.set(Math.acos(THREE.MathUtils.clamp(u.dot(w), -1, 1)), 0, 0);
   }
 

@@ -44,7 +44,7 @@ import { setDetail } from './body.js';
 
 const LS = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { console.warn('save failed', k, e); if (window.app && !this.full) { this.full = true; window.app.ui.toast('This phone is out of space, so progress is not being saved', 4000); } return false; } },
   del(k) { try { localStorage.removeItem(k); } catch (e) { } },
 };
 
@@ -77,9 +77,10 @@ class App {
     if (Capacitor.isNativePlatform()) this.checkUpdate();
   }
   initRenderer() {
-    const q = this.settings.quality; setDetail(q);
+    const q = this.bootQuality = this.settings.quality; setDetail(q);
     const r = this.renderer = new THREE.WebGLRenderer({ antialias: q !== 'low', powerPreference: 'high-performance' });
-    r.setPixelRatio(Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'medium' ? 1.5 : 1)); // >2x is invisible on a phone but heats it up
+    r.debug.checkShaderErrors = !__BUILD__; // checking makes the phone wait for every shader
+    this.res = Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'medium' ? 1.5 : 1); r.setPixelRatio(this.res); // >2x is invisible on a phone but heats it up
     r.setSize(innerWidth, innerHeight);
     r.shadowMap.enabled = q !== 'low'; r.shadowMap.type = THREE.PCFSoftShadowMap;
     r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.0;
@@ -92,19 +93,30 @@ class App {
     const resize = () => { r.setSize(innerWidth, innerHeight); this.camera.aspect = innerWidth / innerHeight; this.camera.updateProjectionMatrix(); };
     window.addEventListener('resize', resize); window.addEventListener('orientationchange', () => setTimeout(resize, 200));
   }
+  // If the phone cannot hold a smooth rate in play, draw at a slightly lower resolution instead of stuttering
+  adapt(ms) {
+    if (ms > 200 || this.adaptOff) return; // a pause, not a slow frame
+    const a = this.ad = this.ad || { n: 0, sum: 0 }; a.sum += ms; if (++a.n < 120) return;
+    const avg = a.sum / a.n; a.n = a.sum = 0;
+    if (a.was && avg > a.was * 0.93) { this.res = a.res; this.renderer.setPixelRatio(this.res); this.adaptOff = true; return; } // resolution was not the problem (low power mode, for one), so keep the sharp picture
+    a.was = 0;
+    if (avg > 20 && this.res > 1) { a.was = avg; a.res = this.res; this.res = Math.max(1, this.res - 0.25); this.renderer.setPixelRatio(this.res); }
+  }
   frame() {
     // Frame cap to keep the phone cool: 30fps on menus / pause, 60fps in play (ProMotion screens would otherwise run 120)
-    const idle = !this.game.m || this.game.paused || document.getElementById('screens').style.display === 'flex';
+    const idle = !this.game.m || this.game.paused || this.ui.onScreen;
     const now = performance.now();
     if (now - this.last < (idle ? 1000 / 30 : 1000 / 60) - 2) return;
+    if (this.ui.covered && !this.game.m) { this.last = now; return; } // a full page is on top, nothing to draw
+    if (idle) this.ad = null; else this.adapt(now - this.last);
     let dt = (now - this.last) / 1000; this.last = now; dt = Math.min(dt, 1 / 20);
     if (this.game.m) { if (!this.game.paused) this.game.update(dt); else this.stadium.update(this.game.time, dt); }
     else {
       // menu flyover
       this.game.time += dt; this.stadium.update(this.game.time, dt);
       const t = this.game.time * 0.05;
-      this.camera.position.set(Math.sin(t) * 55, 22 + Math.sin(t * 0.7) * 6, -10 + Math.cos(t) * 55);
-      this.camera.lookAt(0, 2, -10);
+      this.camera.position.set(Math.sin(t) * 58, 15 + Math.sin(t * 0.7) * 4, -10 + Math.cos(t) * 58);
+      this.camera.lookAt(0, -7, -10); // the ground sits in the top half, above the menu
       if (this.camera.fov !== 50) { this.camera.fov = 50; this.camera.updateProjectionMatrix(); }
     }
     this.game.fx.update(this.game.paused ? 0 : dt, innerHeight * this.renderer.getPixelRatio() / (2 * Math.tan(this.camera.fov * Math.PI / 360)));
@@ -125,7 +137,7 @@ class App {
   saveStats() { LS.set('cm_stats', this.stats); }
   backup() { const o = { app: 'cricmobile', v: 1 }; for (const k of KEYS) { const v = LS.get(k, null); if (v) o[k] = v; } return JSON.stringify(o); }
   restore(text) { try { const o = JSON.parse(text); if (o.app !== 'cricmobile') return false; this.restoring = true; for (const k of KEYS) if (o[k]) LS.set(k, o[k]); else LS.del(k); return true; } catch (e) { return false; } }
-  saveMatch() { if (!this.restoring && this.game.m && !this.game.practice && !this.game.m.result) LS.set('cm_match', this.game.m); }
+  saveMatch() { if (!this.restoring && this.game.m && !this.game.practice && !this.game.m.recorded) LS.set('cm_match', this.game.m); }
   loadMatch() { const m = LS.get('cm_match', null); return m && m.innings && m.innings[m.cur] && m.teamIds.every(t => this.teams[t]) && m.xi.flat().every(id => R.findPlayer(this.teams, id)) ? R.migrate(m) : null; }
   clearMatch() { LS.del('cm_match'); }
 
@@ -135,14 +147,19 @@ class App {
     const s = this.series, f = s && s.id === m.seriesId && s.fixtures[m.seriesFix];
     if (f) { S.record(s, f, m, this.teams); this.saveSeries(); }
   }
-  startMatch(m) { this.audio.init(); this.game.startMatch(m); this.saveMatch(); }
+  // building the players takes a moment, so say so rather than freezing on the last page
+  loading(fn) {
+    const el = document.createElement('div'); el.id = 'loading'; el.append(Object.assign(document.createElement('i'), { className: 'spin' }), 'Players walking out'); document.body.append(el);
+    requestAnimationFrame(() => setTimeout(() => { try { fn(); } finally { el.remove(); } }, 0));
+  }
+  startMatch(m) { this.audio.init(); this.loading(() => { this.game.startMatch(m); this.saveMatch(); }); }
   resumeMatch() {
     const m = this.loadMatch(); if (!m) return;
     this.ui.clearScreens();
     this.audio.init();
-    this.game.startMatch(m);
+    this.loading(() => this.game.startMatch(m));
   }
-  startPractice(cfg) { this.audio.init(); this.game.startPractice(cfg); }
+  startPractice(cfg) { this.audio.init(); this.loading(() => this.game.startPractice(cfg)); }
 
   // ----- import / export -----
   exportCSV() {
@@ -172,7 +189,7 @@ class App {
       for (let li = start; li < lines.length; li++) {
         const f = split(lines[li]);
         const g = k => I[k] >= 0 ? f[I[k]] : undefined;
-        const tid = (g('team') || '').toUpperCase(); const name = g('name'); if (!tid || !name) continue;
+        const tid = (g('team') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8); const name = g('name'); if (!tid || !name) continue;
         if (!this.teams[tid]) this.teams[tid] = { id: tid, name: tid, short: tid.slice(0, 3), cat: 'Custom', kit: ['#334', '#ccc', '#223'], cap: '#223', players: [] };
         const t = this.teams[tid];
         if (replace && !cleared.has(tid)) { t.players = []; cleared.add(tid); }
@@ -199,6 +216,9 @@ class App {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
-  try { window.app = new App(); }
-  catch (e) { const ld = document.getElementById('loading'); if (ld) ld.textContent = 'Error: ' + e.message; console.error(e); }
+  // let the loading screen appear before the heavy work starts
+  requestAnimationFrame(() => setTimeout(() => {
+    try { window.app = new App(); }
+    catch (e) { const ld = document.getElementById('loading'); if (ld) ld.textContent = 'Something went wrong: ' + e.message; console.error(e); }
+  }, 0));
 });

@@ -19,6 +19,24 @@ function noise(g, w, h, n, a, cols) {
   g.globalAlpha = 1;
 }
 
+// One spectator: a torso without the faces nobody can see (back and underside) and a simple head. 16 triangles.
+function crowdPerson() {
+  const body = new THREE.BoxGeometry(0.46, 0.62, 0.32); body.translate(0, 0.31, 0);
+  const head = new THREE.OctahedronGeometry(0.15); head.translate(0, 0.76, 0);
+  const b = body.toNonIndexed(), P = [], N = [], H = [];
+  const add = (g, h, keep) => {
+    const p = g.attributes.position, n = g.attributes.normal;
+    for (let i = 0; i < p.count; i += 3) {
+      if (keep && !keep(n.getY(i), n.getZ(i))) continue;
+      for (let k = i; k < i + 3; k++) { P.push(p.getX(k), p.getY(k), p.getZ(k)); N.push(n.getX(k), n.getY(k), n.getZ(k)); H.push(h); }
+    }
+  };
+  add(b, 0, (y, z) => y > -0.5 && z > -0.5); add(head, 1);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setAttribute('head', new THREE.Float32BufferAttribute(H, 1));
+  return g;
+}
+
 export class Stadium {
   constructor(scene, quality) {
     this.scene = scene; this.q = quality;
@@ -102,17 +120,17 @@ export class Stadium {
     });
     tex.anisotropy = 16;
     const geo = new THREE.CircleGeometry(M / 2, 128);
-    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 });
-    // detail texture via second repeat (noise) using onBeforeCompile-free approach: overlay mesh
+    // fine grass detail is multiplied in by the ground's own shader, so the field is only drawn once
+    const det = canvasTex(256, 256, (g, w, h) => { g.fillStyle = '#f2f2f2'; g.fillRect(0, 0, w, h); noise(g, w, h, 12000, 0.9, ['#c4c4c4', '#ffffff', '#d6d6d6', '#e0e0e0']); }, [1, 1]);
+    const mat = new THREE.MeshLambertMaterial({ map: tex });
+    mat.onBeforeCompile = sh => {
+      sh.uniforms.detMap = { value: det };
+      sh.fragmentShader = 'uniform sampler2D detMap;\n' + sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n diffuseColor.rgb *= texture2D(detMap, vMapUv * 110.0).rgb;\n diffuseColor.rgb = diffuseColor.rgb * vec3(1.0, 1.0, 0.95) + vec3(0.024, 0.026, 0.016);');
+    };
     const ground = new THREE.Mesh(geo, mat);
     ground.rotation.x = -Math.PI / 2; ground.position.set(0, 0, FIELD_CZ); ground.receiveShadow = true;
     // orientation: canvas y maps to -z after rotation; stripes vertical in canvas => along z
     this.group.add(ground); this.ground = ground;
-    // grass detail overlay
-    const det = canvasTex(256, 256, (g, w, h) => { g.fillStyle = '#f2f2f2'; g.fillRect(0, 0, w, h); noise(g, w, h, 12000, 0.9, ['#c4c4c4', '#ffffff', '#d6d6d6', '#e0e0e0']); }, [110, 110]);
-    det.colorSpace = THREE.NoColorSpace;
-    const detM = new THREE.MeshBasicMaterial({ map: det, transparent: true, opacity: 1, blending: THREE.MultiplyBlending, premultipliedAlpha: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
-    const detMesh = new THREE.Mesh(geo, detM); detMesh.rotation.x = -Math.PI / 2; detMesh.position.set(0, 0.005, FIELD_CZ); this.group.add(detMesh);
   }
 
   buildPitch() {
@@ -228,8 +246,8 @@ export class Stadium {
     const pts = curve.getPoints(256).map(p => new THREE.Vector3(p.x, 0.07, p.y + FIELD_CZ));
     const path = new THREE.CatmullRomCurve3(pts, true);
     this.ropeMat = new THREE.MeshStandardMaterial({ color: '#f6f6f6', roughness: 0.6 });
-    const rope = new THREE.Mesh(new THREE.TubeGeometry(path, 512, 0.09, 6, true), this.ropeMat);
-    rope.castShadow = true; this.group.add(rope);
+    const rope = new THREE.Mesh(new THREE.TubeGeometry(path, 200, 0.09, 5, true), this.ropeMat);
+    this.group.add(rope);
     // advertising boards (generic, LED style)
     const R = BOUNDARY_R + 4.5;
     this.adTex = canvasTex(4096, 128, (g, w, h) => this.drawAds(g, w, h, 0));
@@ -239,7 +257,7 @@ export class Stadium {
     const ads = new THREE.Mesh(adGeo, adMat); ads.position.set(0, 0.45, FIELD_CZ); this.group.add(ads);
     this.ads = ads;
     // turf beyond boards and perimeter apron
-    const apron = new THREE.Mesh(new THREE.RingGeometry(R, R + 8, 128), new THREE.MeshStandardMaterial({ color: '#2f6b25', roughness: 1, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 }));
+    const apron = new THREE.Mesh(new THREE.RingGeometry(R, R + 8, 128), new THREE.MeshLambertMaterial({ color: '#2f6b25', polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 }));
     apron.rotation.x = -Math.PI / 2; apron.position.set(0, 0.01, FIELD_CZ); apron.receiveShadow = true; this.group.add(apron);
   }
   drawAds(g, w, h, off) {
@@ -273,13 +291,13 @@ export class Stadium {
     prof.push(new THREE.Vector2(r + 2, y), new THREE.Vector2(r + 2, y + 6), new THREE.Vector2(r + 4, 0));
     this.standOuter = { r, y };
     // seat texture
-    const standMat = new THREE.MeshStandardMaterial({ color: '#8b95a3', roughness: 0.85, side: THREE.DoubleSide });
-    const lathe = new THREE.LatheGeometry(prof, 160);
+    const standMat = new THREE.MeshLambertMaterial({ color: '#8b95a3', side: THREE.DoubleSide });
+    const lathe = new THREE.LatheGeometry(prof, 96);
     const stands = new THREE.Mesh(lathe, standMat);
-    stands.position.set(0, 0, cz); stands.receiveShadow = true; this.group.add(stands);
+    stands.position.set(0, 0, cz); this.group.add(stands);
     // fascia band (lower tier front & between tiers) with colour
-    const fasciaMat = new THREE.MeshStandardMaterial({ color: '#1c2b4a', roughness: 0.6, side: THREE.DoubleSide });
-    const fascia = new THREE.Mesh(new THREE.CylinderGeometry(lowerTop.r + 1.52, lowerTop.r + 1.52, 2.5, 160, 1, true), fasciaMat);
+    const fasciaMat = new THREE.MeshLambertMaterial({ color: '#1c2b4a', side: THREE.DoubleSide });
+    const fascia = new THREE.Mesh(new THREE.CylinderGeometry(lowerTop.r + 1.52, lowerTop.r + 1.52, 2.5, 96, 1, true), fasciaMat);
     fascia.position.set(0, lowerTop.y + 1.25, cz); this.group.add(fascia);
     this.fasciaMat = fasciaMat;
     // roof canopy over upper tier
@@ -291,84 +309,74 @@ export class Stadium {
     this.roofLights.rotation.x = Math.PI / 2; this.roofLights.position.set(0, this.standOuter.y + 8.7, cz); this.group.add(this.roofLights);
     // roof supports
     const colMat = new THREE.MeshStandardMaterial({ color: '#cfd5dd', roughness: 0.5, metalness: 0.4 });
+    const cols = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.35, 0.45, this.standOuter.y + 9, 8), colMat, 24), cm = new THREE.Matrix4();
     for (let i = 0; i < 24; i++) {
       const a = (i / 24) * Math.PI * 2;
-      const c = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.45, this.standOuter.y + 9, 8), colMat);
-      c.position.set(Math.cos(a) * (this.standOuter.r + 1), (this.standOuter.y + 9) / 2, cz + Math.sin(a) * (this.standOuter.r + 1)); this.group.add(c);
+      cols.setMatrixAt(i, cm.makeTranslation(Math.cos(a) * (this.standOuter.r + 1), (this.standOuter.y + 9) / 2, cz + Math.sin(a) * (this.standOuter.r + 1)));
     }
+    this.group.add(cols);
     // crowd (instanced)
     this.buildCrowd(seatRows, cz);
   }
 
+  // The crowd is split into wedges so only the part of the ground on screen is drawn. Each person is one small
+  // mesh (torso and head), and the cheering happens in the vertex shader so nothing is re-uploaded.
   buildCrowd(seatRows, cz) {
-    const dummy = new THREE.Object3D();
-    const perRowDensity = this.q === 'high' ? 1.25 : 0.8; // people per metre
-    const cols = ['#d93636', '#2b6fd6', '#f2c230', '#ffffff', '#1a1a1a', '#2f9e44', '#f08c00', '#7048e8', '#e64980', '#20c997', '#495057', '#ced4da', '#ffe066', '#0b7285'];
-    const items = [];
+    const perRowDensity = this.q === 'high' ? 1.2 : this.q === 'medium' ? 0.85 : 0.6; // people per metre
+    const SECT = 20, sect = Array.from({ length: SECT }, () => []);
     for (const [r, y] of seatRows) {
-      const circ = 2 * Math.PI * r;
-      const n = Math.floor(circ * perRowDensity);
+      const n = Math.floor(2 * Math.PI * r * perRowDensity);
       for (let i = 0; i < n; i++) {
-        const a = (i / n) * Math.PI * 2 + Math.random() * 0.002;
-        // empty patches & behind sightscreens
-        const sx = Math.cos(a), sz = Math.sin(a);
-        if (Math.abs(sx) < 0.09) continue; // sightscreen blocks (straight ends)
-        if (Math.random() < 0.12) continue;
-        items.push([r, y, a]);
+        const a = ((i + Math.random() * 0.5) / n) * Math.PI * 2;
+        if (Math.abs(Math.cos(a)) < 0.09) continue; // sightscreen blocks (straight ends)
+        if (Math.random() < 0.12) continue;         // empty seats
+        sect[Math.min(SECT - 1, Math.floor(a / (Math.PI * 2) * SECT))].push([r, y, a]);
       }
     }
-    const body = new THREE.BoxGeometry(0.46, 0.62, 0.32); body.translate(0, 0.31, 0);
-    const headG = new THREE.SphereGeometry(0.12, 6, 4); headG.translate(0, 0.75, 0);
-    const im = new THREE.InstancedMesh(body, new THREE.MeshStandardMaterial({ roughness: 0.9 }), items.length);
-    const ih = new THREE.InstancedMesh(headG, new THREE.MeshStandardMaterial({ roughness: 0.8 }), items.length);
-    const c = new THREE.Color();
-    const skins = ['#f1c9a5', '#e0ac69', '#c68642', '#8d5524', '#a8754f', '#6b4226'];
-    items.forEach((it, i) => {
-      const [r, y, a] = it;
-      dummy.position.set(Math.cos(a) * r, y + 0.05, cz + Math.sin(a) * r);
-      dummy.rotation.set(0, -a - Math.PI / 2, 0);
-      dummy.scale.setScalar(0.92 + Math.random() * 0.18);
-      dummy.updateMatrix(); im.setMatrixAt(i, dummy.matrix); ih.setMatrixAt(i, dummy.matrix);
-      c.set(cols[(Math.random() * cols.length) | 0]); c.multiplyScalar(0.75 + Math.random() * 0.3);
-      im.setColorAt(i, c);
-      c.set(skins[(Math.random() * skins.length) | 0]); ih.setColorAt(i, c);
-    });
-    im.instanceMatrix.needsUpdate = true; ih.instanceMatrix.needsUpdate = true;
-    this.crowdHeads = ih; this.group.add(ih);
-    this.crowd = im; this.crowdItems = items; this.crowdBase = items.map(it => it[1] + 0.05);
-    this.crowdTeamA = null;
-    this.group.add(im);
-    this.cheer = 0;
-  }
-  colourCrowd(colA, colB) {
-    const c = new THREE.Color();
-    const base = ['#ffffff', '#222222', '#888888', '#d93636', '#2b6fd6', '#f2c230'];
-    for (let i = 0; i < this.crowdItems.length; i++) {
-      const r = Math.random();
-      c.set(r < 0.38 ? colA : r < 0.62 ? colB : base[(Math.random() * base.length) | 0]);
-      c.multiplyScalar(0.7 + Math.random() * 0.35);
-      this.crowd.setColorAt(i, c);
+    const base = crowdPerson();
+    const U = this.crowdU = { cheerT: { value: 0 }, cheerA: { value: 0 } };
+    const mat = new THREE.MeshLambertMaterial();
+    mat.onBeforeCompile = sh => {
+      sh.uniforms.cheerT = U.cheerT; sh.uniforms.cheerA = U.cheerA;
+      sh.vertexShader = 'attribute float head; attribute vec4 skin; uniform float cheerT; uniform float cheerA;\n' + sh.vertexShader
+        .replace('#include <color_vertex>', '#include <color_vertex>\n vColor.rgb = mix(vColor.rgb, skin.rgb, head);')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n transformed.y += max(0.0, sin(cheerT * 14.0 + skin.a * 40.0)) * 0.35 * cheerA;');
+    };
+    const skins = ['#f1c9a5', '#e0ac69', '#c68642', '#8d5524', '#a8754f', '#6b4226'].map(x => new THREE.Color(x));
+    const dummy = new THREE.Object3D();
+    this.crowd = []; this.cheer = 0;
+    for (const items of sect) {
+      const geo = base.clone(), skin = new Uint8Array(items.length * 4);
+      const im = new THREE.InstancedMesh(geo, mat, items.length);
+      items.forEach(([r, y, a], i) => {
+        dummy.position.set(Math.cos(a) * r, y + 0.05, cz + Math.sin(a) * r);
+        dummy.rotation.set(0, -a - Math.PI / 2, 0);
+        dummy.scale.setScalar(0.92 + Math.random() * 0.18);
+        dummy.updateMatrix(); im.setMatrixAt(i, dummy.matrix);
+        const c = skins[(Math.random() * skins.length) | 0];
+        skin[i * 4] = c.r * 255; skin[i * 4 + 1] = c.g * 255; skin[i * 4 + 2] = c.b * 255; skin[i * 4 + 3] = Math.random() * 255;
+      });
+      geo.setAttribute('skin', new THREE.InstancedBufferAttribute(skin, 4, true));
+      im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 3), 3);
+      im.computeBoundingSphere(); this.group.add(im); this.crowd.push(im);
     }
-    this.crowd.instanceColor.needsUpdate = true;
+    this.colourCrowd();
+  }
+  // with two team colours most of the crowd wears them, otherwise it is an even mix
+  colourCrowd(colA, colB) {
+    const mix = ['#ffffff', '#222222', '#888888', '#d93636', '#2b6fd6', '#f2c230', '#2f9e44', '#f08c00', '#7048e8', '#e64980', '#20c997', '#ced4da'], pal = (colA ? [colA, colB, ...mix.slice(0, 6)] : mix).map(x => new THREE.Color(x));
+    for (const im of this.crowd) {
+      const a = im.instanceColor.array;
+      for (let i = 0; i < a.length; i += 3) {
+        const r = Math.random(), c = pal[!colA ? (r * pal.length) | 0 : r < 0.38 ? 0 : r < 0.62 ? 1 : 2 + ((Math.random() * 6) | 0)], k = 0.7 + Math.random() * 0.35;
+        a[i] = c.r * k; a[i + 1] = c.g * k; a[i + 2] = c.b * k;
+      }
+      im.instanceColor.needsUpdate = true;
+    }
   }
   updateCrowd(t, dt) {
-    if (this.cheer <= 0.01) { if (this._crowdMoved) { this._crowdMoved = false; this.resetCrowd(); } return; }
-    this.cheer = Math.max(0, this.cheer - dt * 0.25);
-    const m = new THREE.Matrix4();
-    const n = this.crowdItems.length;
-    const step = this.q === 'high' ? 1 : 2;
-    for (let i = (Math.floor(t * 60) % step); i < n; i += step) {
-      this.crowd.getMatrixAt(i, m);
-      const j = Math.max(0, Math.sin(t * 14 + i * 1.7)) * 0.35 * this.cheer;
-      m.elements[13] = this.crowdBase[i] + j;
-      this.crowd.setMatrixAt(i, m); this.crowdHeads.setMatrixAt(i, m);
-    }
-    this.crowd.instanceMatrix.needsUpdate = true; this.crowdHeads.instanceMatrix.needsUpdate = true; this._crowdMoved = true;
-  }
-  resetCrowd() {
-    const m = new THREE.Matrix4();
-    for (let i = 0; i < this.crowdItems.length; i++) { this.crowd.getMatrixAt(i, m); m.elements[13] = this.crowdBase[i]; this.crowd.setMatrixAt(i, m); this.crowdHeads.setMatrixAt(i, m); }
-    this.crowd.instanceMatrix.needsUpdate = true; this.crowdHeads.instanceMatrix.needsUpdate = true;
+    this.cheer = this.cheer > 0.01 ? Math.max(0, this.cheer - dt * 0.25) : 0;
+    this.crowdU.cheerT.value = t % 1000; this.crowdU.cheerA.value = this.cheer;
   }
 
   buildFloodlights() {

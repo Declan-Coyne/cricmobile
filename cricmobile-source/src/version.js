@@ -1,6 +1,15 @@
 // The one place the version lives. 1.X.Y: new features bump X and reset Y to 0, a release of only fixes bumps Y.
 // Add an entry at the top for every release; the build reads it and the game shows it as "What's new".
 export const CHANGES = [
+  { v: '1.6.0', title: 'The Big Polish', items: [
+    'Much lighter on your phone. The crowd, ground and menus take far less work to draw, and the picture adjusts itself if your phone starts to struggle.',
+    'A new main menu, and one page to set up a match: pick two teams and play. Line-up and conditions are there when you want them, and your last choices are remembered.',
+    'Tidier settings, tournaments, nets and pause menu. Set one difficulty for everything, or split it in Settings.',
+    'Rematch button after a match.',
+    'Leaving or skipping ahead after a wicket now counts the wicket.',
+    'Fixed the manager transfer search finding nobody after you had batted.',
+    'Fixed pausing between balls causing doubled-up screens, swipes before the ball was bowled wasting your shot, and teams with too few players breaking a match.',
+  ] },
   { v: '1.5.0', title: 'The Balance Update', items: [
     'Scores are far more realistic. The AI looks for gaps, takes singles and builds proper innings instead of blocking, and is run out less.',
     'Batting rewards timing: a perfect hit races away, a decent one gets you runs, and slogging a great ball can find an edge.',
