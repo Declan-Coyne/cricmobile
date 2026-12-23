@@ -1,6 +1,11 @@
 // The one place the version lives. 1.X.Y: new features bump X and reset Y to 0, a release of only fixes bumps Y.
 // Add an entry at the top for every release; the build reads it and the game shows it as "What's new".
 export const CHANGES = [
+  { v: '1.7.1', title: 'Bat on Ball', items: [
+    'The bat now meets the ball. The batter moves into line, gets down to low ones, and the ball leaves from the bat.',
+    'LBWs hit the pads: the ball strikes the front leg and drops off it, instead of stopping in mid air.',
+    'When you miss, you can see the bat go past the ball, and the batter finishes the shot.',
+  ] },
   { v: '1.7.0', title: 'The World Tour', items: [
     '38 grounds to play at, from the MCG, Lord\'s and Eden Gardens to Galle, Dharamshala and the village green. Each has its own stands, roofs, seats, lights and view.',
     'Pick a ground when you set up a match or a net. Tournaments, careers and manager seasons move around to the home side\'s ground.',

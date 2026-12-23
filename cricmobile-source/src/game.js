@@ -243,7 +243,7 @@ export class Game {
     this.stadium.resetStumps();
     this.ball = null; this.hit = null; this.field = null; this.runPlan = null; this.shot = null; this.outcome = null;
     this.mr = null; this.qte = null; this.rv = null; this.reviewed = false; this.lastShot = null; this.dropped = false; this.leftAlone = false; this.ui.liveUI(null); this.ui.runPanel(null); this.endReview();
-    this.signal = null; this.boundaryDone = this.stumpsBroken = this.throwCaught = this.playedOn = this.missDone = false; this.batAnim = null;
+    this.signal = null; this.boundaryDone = this.stumpsBroken = this.throwCaught = this.playedOn = this.missDone = false; this.batAnim = null; this.judged = null; this.hold = 0; this.fall = null; this.missed = false; this.slide = null;
     this.swipe = null; this.meter = null; this.events = []; this.resolved = false; this.speedMul = 1;
     this.ballMesh.visible = false; this.ballShadow.visible = false; this.trail.visible = false; this.pitchMark.visible = false;
     this.striker = this.player(inn.striker); this.nonStriker = this.player(inn.nonStriker); this.bowler = this.player(inn.curBowler);
@@ -257,7 +257,7 @@ export class Game {
     this.hNon = this.getHuman(this.nonStriker.id, 'bat');
     this.hStriker.setMirror(this.s < 0); this.hNon.setMirror(this.nonStriker.bat === 'L');
     this.scene.add(this.hStriker.root, this.hNon.root);
-    this.hStriker.root.position.set(-this.s * 0.42, 0, -1.02);
+    this.hStriker.root.position.set(-this.s * 0.42, 0, -1.02); this.hStriker.shuffle = 0;
     this.hStriker.root.rotation.set(0, this.s > 0 ? Math.PI / 2 : -Math.PI / 2, 0);
     // bowler
     this.hBowler = this.getHuman(this.bowler.id, 'bowl');
@@ -388,8 +388,14 @@ export class Game {
     const theta = Math.atan2(wx * this.s, -wz);
     const action = this.ui.shotMode || 'drive';
     this.swipe = { t: this.time - this.tRelease, theta, action, real: this.time };
-    // swing animation starts now
-    this.batAnim = { start: this.time, dur: action === 'defend' ? 0.5 : 0.42, shot: { theta, action, front: this.ball ? this.ball.front : true, short: this.ball ? this.ball.short : false } };
+    // the shot is settled now, so the bat can be seen to do what the scorebook will say
+    const b = this.ball, c = b.sim.cross.contact, shot = { theta, action, front: b.front, short: b.short }; let at = this.time + SWING_T, miss = null;
+    if (c && b.t <= c.t) {
+      const w = this.timingWindow(), dtE = this.swipe.t + SWING_T - c.t;
+      if (dtE >= -4.5 * w) { this.judged = this.judge({ dtE, w }); if (this.judged.res.kind !== 'miss') at = this.time + Math.max(0.06, c.t - b.t); }
+      miss = !this.judged || this.judged.res.kind === 'miss';
+    } else miss = true;
+    this.startStroke(shot, at, miss);
   }
 
   // ---------- main update ----------
@@ -496,7 +502,6 @@ export class Game {
     this.tRelease = this.time;
     this.ballMesh.visible = true; this.ballShadow.visible = true;
     this.trailIdx = 0; this.trailPts.fill(0); this.trail.visible = this.settings.trail !== false;
-    if (this.batAnim && this.batAnim.shot) { this.batAnim.shot.front = this.ball.front; this.batAnim.shot.short = this.ball.short; }
     this.ui.speed(pl.kmh, pl.spin ? null : null);
     // AI batter decides
     if (role !== 'bat') {
@@ -524,8 +529,8 @@ export class Game {
   ballPosAt(t) { return P.sampleAt(this.ball.sim.samples, t); }
 
   updateFlight(dt) {
-    const b = this.ball; b.t += dt;
-    const sim = b.sim, c = sim.cross.contact;
+    const b = this.ball, sim = b.sim, c = sim.cross.contact, going = this.judged && this.judged.res.kind !== 'miss' && !this.resolved;
+    b.t += dt; if (going && b.t > c.t) b.t = c.t; // the bat is on its way: the ball waits for it for a frame or two at most
     const p = this.ballPosAt(b.t);
     this.placeBall(p);
     // bowler follow through
@@ -546,39 +551,34 @@ export class Game {
     this.hKeeper.keeperCrouch(this.time, 1);
     // batter
     const role = this.userRole();
-    if (role !== 'bat' && this.aiShot && !this.batAnim && c) {
-      const a = this.aiShot;
-      if (a.action === 'leave') {
-        if (b.t > c.t - 0.3) this.batAnim = { start: this.time, dur: 0.6, leave: true };
-      } else if (b.t >= c.t - SWING_T) {
-        this.batAnim = { start: this.time, dur: a.action === 'defend' ? 0.5 : 0.42, shot: { theta: a.theta, action: a.action, front: b.front, short: b.short } };
+    if (!this.batAnim) this.readLine(); else if (this.slide) this.readLine();
+    if (role !== 'bat' && this.aiShot && !this.batAnim && c && b.t >= c.t - 0.27) {
+      const a = this.aiShot, at = this.time + c.t - b.t;
+      if (a.action === 'leave') this.startStroke({ leave: true }, at, true);
+      else { this.judged = this.judge({ ai: true }); this.startStroke({ theta: a.theta, action: a.action, front: b.front, short: b.short }, at, this.judged.res.kind === 'miss'); }
+    }
+    // no shot offered: pad up or let it go
+    if (role === 'bat' && !this.batAnim && c && b.t >= c.t - 0.12) this.startStroke({ leave: true }, this.time + c.t - b.t, true);
+    // contact, on the frame bat and ball are together
+    if (!this.resolved && c && b.t >= c.t) {
+      if (going) {
+        if (this.time >= this.batAnim.at - 1e-4) {
+          this.batAnim.at = this.time; this.animateBatter(); this.placeBall(c); this.applyContact(this.judged, c); if (this.phase === 'live') { this.hold = 0.05; this.rec.acc = 1; } return;
+        }
+      } else {
+        this.resolved = true; if (this.judged) this.showTiming(this.judged);
+        else if (role === 'bat' && this.swipe) this.ui.timing(this.swipe.t < c.t ? 'TOO EARLY' : 'TOO LATE', 'bad');
       }
     }
     this.animateBatter();
-    // contact resolution
-    if (!this.resolved && c) {
-      let tryAt = null;
-      if (role === 'bat') {
-        if (this.swipe) {
-          const tHit = this.swipe.t + SWING_T;
-          const w = this.timingWindow();
-          const dtE = tHit - c.t;
-          if (dtE < -4.5 * w) { if (b.t >= c.t) { this.resolved = true; this.swipeResult = 'EARLY'; this.ui.timing('TOO EARLY', 'bad'); } }
-          else if (b.t >= Math.max(c.t, tHit)) tryAt = { dtE, w };
-        } else if (b.t > c.t + 0.22) { this.resolved = true; }
-      } else if (this.aiShot && this.aiShot.action !== 'leave' && b.t >= c.t) {
-        tryAt = { ai: true };
-      } else if (b.t >= c.t + 0.05) this.resolved = true;
-      if (tryAt) this.resolveContact(tryAt, p);
-    }
     if (this.phase !== 'flight') return;
     // missed ball: pad / stumps / keeper
     if (this.resolved && !this.missDone) {
       const pad = sim.cross.pad, st = sim.cross.stumps;
       if (!b.missA) b.missA = P.missAnalysis(sim, b.pl, this.m.format);
       const ma = b.missA;
-      if (ma.hitsPad && pad && b.t >= pad.t) { this.missDone = true; this.audio.pad(); this.deadAfterMiss(ma, pad); return; }
-      if (ma.bowled && st && b.t >= st.t) { this.missDone = true; this.deadAfterMiss(ma, st); return; }
+      if (ma.hitsPad && pad && b.t >= pad.t) { this.missDone = true; this.batAnim && (this.batAnim.at = Math.min(this.batAnim.at, this.time)); this.placeBall(pad); this.animateBatter(); this.rec.acc = 1; this.fall = { x: pad.vx * 0.1 + this.s * 0.5, y: 0.5, z: -1.5, wait: 0.05 }; this.audio.pad(); this.deadAfterMiss(ma, pad); return; }
+      if (ma.bowled && st && b.t >= st.t) { this.missDone = true; this.placeBall(st); this.rec.acc = 1; this.fall = { x: st.vx * 0.3, y: 1, z: st.vz * 0.22, wait: 0.03 }; this.deadAfterMiss(ma, st); return; }
     }
     if (b.t >= sim.duration) {
       if (!this.resolved) this.resolved = true;
@@ -600,40 +600,32 @@ export class Game {
     return (0.022 + 0.03 * skill) * flight * (TIMING_MUL[this.diffBat()] || 1) * (0.95 + 0.2 * C.confidence(this.m, this.striker.id)) * (1.15 - thr * 0.3) * (this.settings.batAssist ? 1.25 : 1) * (this.m.format === 'TEST' ? 0.88 : 1);
   }
 
-  resolveContact(tr, p) {
-    this.resolved = true;
-    const b = this.ball, sim = b.sim, c = sim.cross.contact, s = this.s;
-    let q, action, theta, late, nick, soft;
-    const uC = c.x * s, yC = c.y;
-    if (tr.ai) {
-      ({ q, action, theta, late, nick, soft } = this.aiShot);
-    } else {
+  // decide what the shot does to the ball: tr is { ai } or the swipe's { dtE, w }
+  judge(tr) {
+    const b = this.ball, c = b.sim.cross.contact, s = this.s, uC = c.x * s, yC = c.y; let q, action, theta, late, nick, soft, label = null, poor = false;
+    if (tr.ai) ({ q, action, theta, late, nick, soft } = this.aiShot);
+    else {
       action = this.swipe.action; theta = this.swipe.theta;
-      const suit = P.suitability(theta, uC, yC, action, b.pl), early = tr.dtE < 0, r = P.userQuality({ a: Math.abs(tr.dtE), w: tr.w, suit, thr: AI.threatOf(this.ballInfo(b.pl, sim)), bat: this.striker.batSkill, action });
-      q = r.q; nick = r.nick;
-      const lab = { PERFECT: ['PERFECT', 'good'], GOOD: [early ? 'GOOD · A TOUCH EARLY' : 'GOOD · A TOUCH LATE', 'good'], SLIGHTLY: [early ? 'SLIGHTLY EARLY' : 'SLIGHTLY LATE', 'ok'], BAD: [early ? 'EARLY' : 'LATE', 'bad'], TOO: [early ? 'TOO EARLY' : 'TOO LATE', 'bad'] }[r.label];
-      late = tr.dtE > 0;
-      this.ui.timing(lab[0], lab[1]);
-      if (suit < 0.5 && r.label !== 'BAD' && r.label !== 'TOO') this.ui.timing(lab[0] + ' · POOR SHOT CHOICE', 'bad');
+      const suit = P.suitability(theta, uC, yC, action, b.pl), early = tr.dtE < 0, r = P.userQuality({ a: Math.abs(tr.dtE), w: tr.w, suit, thr: AI.threatOf(this.ballInfo(b.pl, b.sim)), bat: this.striker.batSkill, action });
+      q = r.q; nick = r.nick; late = tr.dtE > 0;
+      label = { PERFECT: ['PERFECT', 'good'], GOOD: [early ? 'GOOD · A TOUCH EARLY' : 'GOOD · A TOUCH LATE', 'good'], SLIGHTLY: [early ? 'SLIGHTLY EARLY' : 'SLIGHTLY LATE', 'ok'], BAD: [early ? 'EARLY' : 'LATE', 'bad'], TOO: [early ? 'TOO EARLY' : 'TOO LATE', 'bad'] }[r.label];
+      if (suit < 0.5 && r.label !== 'BAD' && r.label !== 'TOO') label = [label[0] + ' · POOR SHOT CHOICE', 'bad'];
     }
-    // reach check
-    if (Math.abs(uC - 0.05) > 1.05 && action !== 'leave') q = Math.min(q, 0.1);
-    const res = P.resolveContact({ action, theta, q, late, nick, soft, ballV: { x: c.vx, y: c.vy, z: c.vz }, offSign: s, batSkill: this.striker.batSkill });
-    if (res.kind === 'miss') { return; }
+    if (Math.abs(uC - 0.05) > 1.05 && action !== 'leave') q = Math.min(q, 0.1); // out of reach
+    return { q, action, theta, label, res: P.resolveContact({ action, theta, q, late, nick, soft, ballV: { x: c.vx, y: c.vy, z: c.vz }, offSign: s, batSkill: this.striker.batSkill }) };
+  }
+  showTiming(j) { if (j.label) this.ui.timing(j.label[0], j.label[1]); }
+  applyContact(j, p) {
+    this.resolved = true; this.showTiming(j); const { res, action, theta, q } = j, b = this.ball;
     if (res.kind === 'edge' && res.inside) {
-      // inside edge onto pad / stumps
+      // inside edge onto the stumps
       this.audio.edge();
-      const st = sim.cross.stumps;
+      const st = b.sim.cross.stumps;
       if (st && Math.abs(st.x) < P.STUMP_HALF + 0.05 && Math.random() < 0.45) {
-        b.missA = { bowled: true, playedOn: true };
-        this.playedOn = true;
-        this.shotMade(res, action, theta);
-        this.startHit(res, p, 0.4);
-        return;
+        b.missA = { bowled: true, playedOn: true }; this.playedOn = true; this.shotMade(res, action, theta); this.startHit(res, p, 0.4); return;
       }
     }
-    this.shotMade(res, action, theta);
-    this.startHit(res, p, q);
+    this.shotMade(res, action, theta); this.startHit(res, p, q);
   }
   shotMade(res, action, theta) {
     const th = Math.atan2(res.v.x * this.s, -res.v.z);
@@ -694,19 +686,32 @@ export class Game {
     this.trail.geometry.attributes.position.needsUpdate = true;
   }
 
+  // p of the stroke: contact comes exactly at ba.at, however long the batter had to get there
+  strokeP(ba) { const HIT = 0.62, n = ba.at - ba.start; return this.time < ba.at ? (n > 0.22 ? 0 : 0.14) + (HIT - (n > 0.22 ? 0 : 0.14)) * (this.time - ba.start) / n : HIT + (this.time - ba.at) / 0.6; }
+  startStroke(shot, at, miss) {
+    this.batAnim = { start: this.time, at, shot }; this.aimStroke(shot, miss);
+  }
+  aimStroke(shot, miss) {
+    const b = this.ball, c = b.sim.cross.contact, h = this.hStriker, s = this.s, ma = miss ? (b.missA = b.missA || P.missAnalysis(b.sim, b.pl, this.m.format)) : null, pad = ma && ma.hitsPad ? b.sim.cross.pad : null;
+    if (!c) return; const V = q => new THREE.Vector3(q.x, q.y, q.z), was = h.root.position.clone(); if (this.slide) h.root.position.copy(this.slide.to); // aim from where the batter will be standing
+    h.aimAt(shot, V(c), !miss ? 0 : pad ? 0.27 : c.x * s > 0.2 ? -0.17 : 0.17, pad && V(pad)); h.root.position.copy(was);
+  }
+  // the batter reads the line and shuffles across or back while the ball is on its way
+  readLine() {
+    const b = this.ball, c = b.sim.cross.contact, h = this.hStriker; if (!c) return;
+    if (!this.slide) { const u = c.x * this.s, from = h.root.position.clone(), to = from.clone(); to.x += this.s * P.clamp(u - 0.02, -0.28, 0.4); if (b.short) to.z += 0.12; this.slide = { from, to }; }
+    const k = THREE.MathUtils.smoothstep(b.t / c.t, 0.15, 0.7), L = this.slide; h.root.position.lerpVectors(L.from, L.to, k); h.shuffle = Math.abs(Math.sin(k * Math.PI * 2)) * Math.min(0.05, L.from.distanceTo(L.to) * 0.2);
+  }
   animateBatter() {
     const ba = this.batAnim, h = this.hStriker;
     if (!ba) { h.stance(this.time, this.phase === 'live' || this.phase === 'dead' ? 0 : 1); return; }
-    const p = (this.time - ba.start) / ba.dur;
-    if (ba.leave) {
-      // shoulder arms: lift bat high
-      if (p < 3) h.leave(p); else h.watch(this.time, 0); return;
-    }
-    if (!ba.shot.ball && p < 0.3 && this.ball && this.ball.sim.cross.contact) h.aimAt(ba.shot, this.ballPosAt(this.ball.sim.cross.contact.t));
-    if (p < (ba.shot.action === 'defend' ? 2.4 : 3.4)) h.swing(p, ba.shot, this.time); else h.watch(this.time, ba.shot.theta);
+    const p = this.strokeP(ba);
+    if (ba.shot.leave) { if (p < 3) h.leave(p, ba.shot); else h.watch(this.time, 0); return; }
+    if (p < (ba.shot.action === 'defend' ? 2.4 : 3)) h.swing(p, ba.shot, this.time); else h.watch(this.time, ba.shot.theta);
   }
 
   updateLive(dt) {
+    if (this.hold > 0) { this.hold -= dt; this.batAnim && (this.batAnim.at += dt); this.animateBatter(); return; } // a beat on the bat, so you see it meet the ball
     this.hitT += dt;
     const T = this.hitT, f = this.field, H = this.hit;
     // events
@@ -1014,7 +1019,7 @@ export class Game {
     }
     if (banner) this.ui.banner(banner, kind);
     this.outcome = o;
-    this.phase = 'dead'; this.deadT = 0; this.deadDur = o.wicket ? 2.6 : 1.4; this.zones.visible = false;
+    this.phase = 'dead'; this.missed = true; this.deadT = 0; this.deadDur = o.wicket ? 2.6 : 1.4; this.zones.visible = false;
     this.camMode = 'bowl';
     if (ma.hitsPad && !safe && !this.practice) this.offerReview(ma, inn);
   }
@@ -1100,11 +1105,14 @@ export class Game {
 
   updateDead(dt) {
     this.deadT += dt;
+    if (this.missed) this.animateBatter(); // finish the stroke
+    const d = this.fall; // off the pad or through the stumps, the ball does not hang in the air
+    if (d && (d.wait -= dt) <= 0) { const q = this.ballMesh.position; d.y -= 9.8 * dt; let y = q.y + d.y * dt; if (y < P.BALL_R) { y = P.BALL_R; d.y = Math.abs(d.y) * 0.35; d.x *= 0.7; d.z *= 0.7; } this.placeBall({ x: q.x + d.x * dt, y, z: q.z + d.z * dt }); }
     if (this.signal) this.umpires[0].umpireSignal(this.signal, this.time);
     else if (this.outcome && this.outcome.wicket && this.outcome.wicket.type !== 'runout') { if (this.deadT > 0.6) this.umpires[0].umpireOut(this.time); }
     else if (this.outcome && this.outcome.boundary) this.umpires[0].umpireSignal(this.outcome.boundary, this.time);
     if (this.outcome && this.outcome.wicket) {
-      (this.outcome.wicket.who === 'nonstriker' ? this.hNon : this.hStriker).dejected(this.time);
+      if (!this.missed || this.deadT > 0.7) (this.outcome.wicket.who === 'nonstriker' ? this.hNon : this.hStriker).dejected(this.time);
       this.hBowler.celebrate(this.time);
     }
     if (this.rv && this.rv.ai && this.deadT > 1.5) { this.startReview(); return; }

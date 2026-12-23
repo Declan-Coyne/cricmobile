@@ -99,10 +99,9 @@ export function simulateDelivery(pl, keeperZ) {
   const p = { ...pl.p0 }, v = { ...pl.v0 };
   const out = { samples: [], bounce: null, cross: {} };
   let t = 0, bounced = false, step = 0;
-  const lenGuess = pl.fullToss ? 0 : pl.len;
-  const zc = lenGuess < 3.2 ? -1.35 : lenGuess < 6 ? -1.0 : -0.55;
+  const zc = -1.42; // just in front of the batter, where the bat really is
   out.zc = zc;
-  const watch = [['contact', zc], ['pad', zc + 0.35], ['stumps', 0]];
+  const watch = [['contact', zc], ['pad', -1.37], ['stumps', 0]];
   while (t < 3 && p.z < keeperZ + 1) {
     const prevZ = p.z, prevY = p.y, prevX = p.x;
     if (!bounced) v.x += pl.swing * dt;
