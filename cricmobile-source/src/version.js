@@ -1,6 +1,11 @@
 // The one place the version lives. 1.X.Y: new features bump X and reset Y to 0, a release of only fixes bumps Y.
 // Add an entry at the top for every release; the build reads it and the game shows it as "What's new".
 export const CHANGES = [
+  { v: '1.7.2', title: 'Sound check', items: [
+    'If your phone has an older install that goes silent on mute, the game now tells you and shows how to fix it. There is a "Play on mute" switch until then.',
+    'Test sound, in Settings under Picture and sound, says what went wrong if you hear nothing.',
+    'The sound player recovers by itself if the iPhone stops it.',
+  ] },
   { v: '1.7.1', title: 'Bat on Ball', items: [
     'The bat now meets the ball. The batter moves into line, gets down to low ones, and the ball leaves from the bat.',
     'LBWs hit the pads: the ball strikes the front leg and drops off it, instead of stopping in mid air.',

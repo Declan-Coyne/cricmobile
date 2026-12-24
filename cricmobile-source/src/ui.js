@@ -9,6 +9,7 @@ import * as M from './modes.js';
 import { recordMatch } from './stats.js';
 import { installManager } from './mgrui.js';
 import { VERSION, CHANGES } from './version.js';
+import { oldInstall } from './audio.js';
 import { deliveryTypes, deliverySpeeds } from './physics.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -492,7 +493,9 @@ export class UI {
     ] : tab === 'show' ? [
       this.group('Picture', pick('quality', 'Graphics', [['high', 'High'], ['medium', 'Medium'], ['low', 'Saver']]), s.quality !== this.app.bootQuality ? h('button', { class: 'lrow', onclick: () => location.reload() }, h('span', { class: 'lrow-m' }, h('b', { class: 'accent' }, 'Restart now'), h('small', {}, 'Graphics change when the app restarts')), h('i', { class: 'chev' }, '›')) : null, pick('camera', 'Batting camera', [['broadcast', 'Broadcast'], ['close', 'Close']])),
       this.group('Match', tog('replays', 'Replays', 'Wickets and sixes'), tog('commentary', 'Text commentary'), tog('trail', 'Ball trail')),
-      this.group('Sound', tog('sound', 'Sound effects'), tog('crowdNoise', 'Crowd noise')),
+      this.group('Sound', tog('sound', 'Sound effects'), tog('crowdNoise', 'Crowd noise'),
+        oldInstall() ? tog('loud', 'Play on mute', 'Pauses your music') : null, oldInstall() ? this.link(null, 'No sound on mute?', 'Your app needs reinstalling once', () => this.oldSound()) : null,
+        this.link(null, 'Test sound', '', async () => { if (!s.sound) return this.toast('Sound effects are off', 2500); this.toast(await this.app.audio.test(), 4000); })),
     ] : [
       this.group('Your saves', this.link(null, 'Copy backup', 'Everything, as one piece of text', () => this.backupDialog()), this.link(null, 'Restore backup', 'Replaces what is on this phone', () => this.restoreDialog())),
       h('p', { class: 'note' }, 'Saves live on this phone only, so keep a backup somewhere safe.'),
@@ -503,6 +506,12 @@ export class UI {
     this.screen(h('div', {}, this.header('Settings', () => this.mainMenu()), h('div', { class: 'section' }, this.seg([['game', 'Gameplay'], ['show', 'Picture and sound'], ['about', 'Saves and help']], tab, v => this.settingsScreen(v))), body));
   }
 
+  oldSound() {
+    this.modal('No sound on mute?', h('div', { class: 'help' }, h('p', {}, 'This phone has an older install of CricMobile, without the sound player that works on mute. Updates inside the app cannot add it.'),
+      h('p', {}, 'To fix it for good, make a backup in Settings, then install the newest CricMobile.ipa over this app with Sideloadly. Use the same Apple ID and do not delete the app first, or your saves go with it.'),
+      h('p', {}, 'Until then, "Play on mute" in Settings, Picture and sound, turns the sound on, but it pauses your music.')),
+      [{ label: 'Turn on Play on mute', fn: () => { this.app.settings.loud = true; this.app.saveSettings(); this.toast('Sound now plays on mute', 2500); if ($('#screens .sw')) this.settingsScreen(); } }, { label: 'Got it', cls: 'gold' }], { cls: 'wide' });
+  }
   whatsNew(all) {
     this.modal(`What's new in ${VERSION}`, h('div', { class: 'help' }, (all ? CHANGES : CHANGES.slice(0, 1)).map((c, i) => [h('h3', {}, i ? `${c.v} · ${c.title}` : c.title), ...c.items.map(t => h('p', {}, t))]).flat()), [{ label: 'Got it', cls: 'gold' }], { cls: 'wide' });
   }
