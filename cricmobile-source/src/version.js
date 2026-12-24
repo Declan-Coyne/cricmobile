@@ -1,6 +1,12 @@
 // The one place the version lives. 1.X.Y: new features bump X and reset Y to 0, a release of only fixes bumps Y.
 // Add an entry at the top for every release; the build reads it and the game shows it as "What's new".
 export const CHANGES = [
+  { v: '1.7.3', title: 'Safe Hands', items: [
+    'Fielders now get their hands to the ball. Catches, stops and throws at the stumps are taken where the ball really is.',
+    'A dropped catch comes off the hands and falls, and the fielder has to pick it up before throwing. No more ball jumping back into their hands to run you out.',
+    'LBW: the ball drops by the pads, the batter stays where they were hit, and reviews show the batter.',
+    'The keeper moves with the ball and takes it in the gloves.',
+  ] },
   { v: '1.7.2', title: 'Sound check', items: [
     'If your phone has an older install that goes silent on mute, the game now tells you and shows how to fix it. There is a "Play on mute" switch until then.',
     'Test sound, in Settings under Picture and sound, says what went wrong if you hear nothing.',

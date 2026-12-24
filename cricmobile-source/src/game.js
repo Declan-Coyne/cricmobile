@@ -243,7 +243,7 @@ export class Game {
     this.stadium.resetStumps();
     this.ball = null; this.hit = null; this.field = null; this.runPlan = null; this.shot = null; this.outcome = null;
     this.mr = null; this.qte = null; this.rv = null; this.reviewed = false; this.lastShot = null; this.dropped = false; this.leftAlone = false; this.ui.liveUI(null); this.ui.runPanel(null); this.endReview();
-    this.signal = null; this.boundaryDone = this.stumpsBroken = this.throwCaught = this.playedOn = this.missDone = false; this.batAnim = null; this.judged = null; this.hold = 0; this.fall = null; this.missed = false; this.slide = null;
+    this.signal = null; this.boundaryDone = this.stumpsBroken = this.throwCaught = this.playedOn = this.missDone = false; this.batAnim = null; this.judged = null; this.hold = 0; this.fall = null; this.padded = false; this.impact = null; this.held = false; this.missed = false; this.slide = null;
     this.swipe = null; this.meter = null; this.events = []; this.resolved = false; this.speedMul = 1;
     this.ballMesh.visible = false; this.ballShadow.visible = false; this.trail.visible = false; this.pitchMark.visible = false;
     this.striker = this.player(inn.striker); this.nonStriker = this.player(inn.nonStriker); this.bowler = this.player(inn.curBowler);
@@ -548,7 +548,7 @@ export class Game {
     if (sim.bounce && !b.bounced && b.t >= sim.bounce.t) { b.bounced = true; this.audio.bounce(); this.fx.dust(sim.bounce.x, sim.bounce.z, 8, this.m.pitch === 'green' ? '#a8b878' : '#dcc794'); if (this.userRole() === 'bowl') this.target.visible = false; }
     // fielders crouch
     for (const fl of this.fielders) fl.h.crouch(this.time, 0.45);
-    this.hKeeper.keeperCrouch(this.time, 1);
+    this.keepUp(b, sim);
     // batter
     const role = this.userRole();
     if (!this.batAnim) this.readLine(); else if (this.slide) this.readLine();
@@ -577,8 +577,13 @@ export class Game {
       const pad = sim.cross.pad, st = sim.cross.stumps;
       if (!b.missA) b.missA = P.missAnalysis(sim, b.pl, this.m.format);
       const ma = b.missA;
-      if (ma.hitsPad && pad && b.t >= pad.t) { this.missDone = true; this.batAnim && (this.batAnim.at = Math.min(this.batAnim.at, this.time)); this.placeBall(pad); this.animateBatter(); this.rec.acc = 1; this.fall = { x: pad.vx * 0.1 + this.s * 0.5, y: 0.5, z: -1.5, wait: 0.05 }; this.audio.pad(); this.deadAfterMiss(ma, pad); return; }
+      if (ma.hitsPad && pad && b.t >= pad.t) { this.missDone = true; this.batAnim && (this.batAnim.at = Math.min(this.batAnim.at, this.time)); this.placeBall(pad); this.animateBatter(); this.rec.acc = 1; this.padded = true; this.fall = { x: this.s * 0.12, y: 0.15, z: -0.55, wait: 0.05 }; this.audio.pad(); this.deadAfterMiss(ma, pad); return; }
       if (ma.bowled && st && b.t >= st.t) { this.missDone = true; this.placeBall(st); this.rec.acc = 1; this.fall = { x: st.vx * 0.3, y: 1, z: st.vz * 0.22, wait: 0.03 }; this.deadAfterMiss(ma, st); return; }
+    }
+    const kp = this.keep;
+    if (this.resolved && kp && kp.ok && b.t >= kp.t) {
+      if (!b.missA) b.missA = P.missAnalysis(sim, b.pl, this.m.format);
+      this.held = true; this.placeBall(kp); this.rec.acc = 1; this.audio.gloves(); this.deadAfterMiss(b.missA, null); return;
     }
     if (b.t >= sim.duration) {
       if (!this.resolved) this.resolved = true;
@@ -586,6 +591,18 @@ export class Game {
       this.audio.gloves();
       this.deadAfterMiss(b.missA, null);
     }
+  }
+
+  // the keeper moves with the line of the ball and has the gloves there if it gets through
+  keepUp(b, sim) {
+    const h = this.hKeeper; let k = this.keep;
+    if (!k || k.b !== b) {
+      const x0 = h.root.position.x, q = sim.samples.find(s => s.z >= this.keeperZ - 0.4), at = q && x0 + P.clamp(q.x - x0, -2, 2);
+      k = this.keep = q ? { b, t: q.t, x: q.x, y: q.y, z: q.z, x0, x1: at, ok: q.y < 2.7 && Math.abs(q.x - at) < 1.3 } : { b, ok: false };
+    }
+    if (!k.ok) { h.keeperCrouch(this.time, 1); return; }
+    const t0 = sim.bounce ? Math.min(sim.bounce.t, k.t - 0.35) : k.t - 0.4; h.root.position.x = k.x0 + (k.x1 - k.x0) * THREE.MathUtils.smoothstep(b.t, t0, k.t - 0.05);
+    if (b.t > k.t - 0.28) h.take(new THREE.Vector3(k.x, k.y, k.z), THREE.MathUtils.smoothstep(b.t, k.t - 0.28, k.t - 0.03)); else h.keeperCrouch(this.time, 1);
   }
 
   // modes that fix a difficulty at the start carry it on the match, everything else follows the settings
@@ -654,7 +671,7 @@ export class Game {
     this.fieldList = fl; this.rec.mark('hit');
     const role = this.userRole();
     if (role === 'bowl' && this.settings.catching !== 'auto' && (this.field.kind === 'catch' || this.field.kind === 'drop')) {
-      const f = this.field, roll = f.kind === 'catch'; if (!roll) f.t -= 0.7; f.kind = 'catch'; this.qte = { t: f.t, roll, state: 'wait' };
+      const f = this.field, roll = f.kind === 'catch'; if (!roll) { f.t = f.tc; f.p = f.pc; } f.kind = 'catch'; this.qte = { t: f.t, roll, state: 'wait' };
     }
     // runs
     const A = AI.aggression(this.m, this.striker);
@@ -705,7 +722,7 @@ export class Game {
   animateBatter() {
     const ba = this.batAnim, h = this.hStriker;
     if (!ba) { h.stance(this.time, this.phase === 'live' || this.phase === 'dead' ? 0 : 1); return; }
-    const p = this.strokeP(ba);
+    let p = this.strokeP(ba); if (this.padded) p = Math.min(p, 1.3); // struck on the pad: stay there while it is decided
     if (ba.shot.leave) { if (p < 3) h.leave(p, ba.shot); else h.watch(this.time, 0); return; }
     if (p < (ba.shot.action === 'defend' ? 2.4 : 3)) h.swing(p, ba.shot, this.time); else h.watch(this.time, ba.shot.theta);
   }
@@ -723,16 +740,14 @@ export class Game {
     // ball position
     let bp;
     if (f.kind === 'catch' && T >= f.t) {
-      const hh = f.f.ref.h; hh.root.updateMatrixWorld(true);
-      bp = hh.handWorld('R', new THREE.Vector3());
+      bp = f.f.ref.h.heldBall(new THREE.Vector3());
     } else if (f.kind === 'playedOn') {
       bp = P.sampleAt(H.samples, Math.min(T, 0.3));
       if (T >= 0.3 && !this.stumpsBroken) { this.stumpsBroken = true; this.stadium.breakStumps(0, 0, 10); this.audio.stumps(); }
     } else if ((f.kind === 'stop' || f.kind === 'drop') && T >= f.t) {
       bp = this.throwPos(T);
-    } else {
-      bp = P.sampleAt(H.samples, T);
-    }
+    } else if (f.kind === 'drop' && T >= f.tc) bp = P.sampleAt(f.fum.samples, T - f.tc); // off the hands
+    else bp = P.sampleAt(H.samples, T);
     this.placeBall(bp);
     // fielders movement
     this.animateFielders(T);
@@ -777,8 +792,8 @@ export class Game {
   }
   resolveCatch(ok, label, cls) {
     const q = this.qte, f = this.field; q.state = 'done'; this.speedMul = 1; this.ui.catchRing(null); this.ui.timing(label, cls || (ok ? 'ok' : 'bad'));
-    if (ok) { this.audio.gloves(); this.audio.roar(1.2); this.stadium.cheer = 1; f.t = Math.max(this.hitT, f.t - 0.17); }
-    else { f.kind = 'drop'; f.t = Math.max(this.hitT, q.t) + 0.7; this.runPlan = P.planRuns(f, { speed: this.runSpeed, aggression: this.runA }); }
+    if (ok) { this.audio.gloves(); this.audio.roar(1.2); this.stadium.cheer = 1; }
+    else { f.kind = 'drop'; f.t = Math.max(this.hitT, q.t); if (this.hitT > q.t) { const b = this.ballMesh.position; f.p = { x: b.x, y: b.y, z: b.z }; } P.fumble(f); this.runPlan = P.planRuns(f, { speed: this.runSpeed, aggression: this.runA }); }
   }
 
   // ---- running between the wickets ----
@@ -873,13 +888,37 @@ export class Game {
     const ts = this.throwStart(), ta = this.throwArrive();
     const ez = rp.endIdx === 0 ? 0 : -PITCH;
     const hh = f.f.ref.h;
-    if (T < ts) { hh.root.updateMatrixWorld(true); return hh.handWorld('R', new THREE.Vector3()); }
+    if (T < ts) return hh.heldBall(new THREE.Vector3());
+    if (!f.rel) f.rel = hh.heldBall(new THREE.Vector3()); // it leaves from the hand
     const k = Math.min(1, (T - ts) / Math.max(0.05, ta - ts));
-    const from = new THREE.Vector3(f.p.x, 1.6, f.p.z), to = new THREE.Vector3(0.15, 0.8, ez - 0.4 * (ez === 0 ? -1 : 1));
+    const from = f.rel, to = this.throwTo();
     const pos = from.clone().lerp(to, k);
     pos.y += Math.sin(k * Math.PI) * Math.min(8, from.distanceTo(to) * 0.08);
-    if (k >= 1 && !this.throwCaught) { this.throwCaught = true; this.audio.gloves(); }
+    if (k >= 1) {
+      const c = this.catcher(); if (!this.throwCaught) { this.throwCaught = true; if (c.ok) this.audio.gloves(); }
+      if (!c.ok) pos.y = Math.max(P.BALL_R, to.y - 4.9 * (T - ta) ** 2); // nobody there in time, so it drops
+    }
     return pos;
+  }
+  throwTo() { const e = this.runPlan.endIdx; return new THREE.Vector3(0.15, 0.8, e === 0 ? 0.4 : -PITCH - 0.4); }
+  // who takes the throw at the stumps, and whether they are close enough to
+  catcher() {
+    const e = this.runPlan.endIdx, L = this.fieldList, fl = L.find(x => x.idx === (e === 0 ? 'k' : 'b')), h = fl.ref.h, to = this.throwTo();
+    return { fl, h, ok: this.field.f !== fl && Math.hypot(h.root.position.x - to.x, h.root.position.z - to.z) < 1.5 };
+  }
+  // where to stand to take a ball at p: just behind its line, as far as they can get in the time
+  standFor(p, from, dir, t) {
+    let bx = dir ? dir.x : from.x - p.x, bz = dir ? dir.z : from.z - p.z; const L = Math.hypot(bx, bz) || 1, off = p.y > 1.9 ? 0.22 : 0.4; bx = bx / L; bz = bz / L;
+    const to = new THREE.Vector3(p.x + bx * off, 0, p.z + bz * off), d = to.distanceTo(from), max = 8 * Math.max(0, t); if (d > max) to.lerpVectors(from, to, max / d);
+    return { to, face: new THREE.Vector3(to.x - bx * 5, 0, to.z - bz * 5) };
+  }
+  // run to the ball and get hands to it: from a to where p can be taken at time t1, setting off at t0
+  goTake(h, T, t0, t1, a, p, dir, y = p.y) {
+    const s = this.standFor({ x: p.x, y, z: p.z }, a, dir, t1 - t0), d = a.distanceTo(s.to), spare = Math.max(0, t1 - t0 - d / 7), end = t1 - Math.min(0.3, spare), k = P.clamp((T - t0) / Math.max(0.01, end - t0), 0, 1);
+    h.root.position.lerpVectors(a, s.to, k); const near = T > t1 - 0.3;
+    if (near || k >= 1 || d < 0.6) h.root.lookAt(s.face); else h.root.lookAt(s.to.x, 0, s.to.z);
+    if (near) h.take(new THREE.Vector3(p.x, p.y, p.z), THREE.MathUtils.smoothstep(T, t1 - 0.3, t1 - 0.03)); else if (k > 0 && k < 1 && d > 0.6) h.run(this.time * 11, 1); else h.crouch(this.time, p.y > 1.6 ? 0.15 : 0.5);
+    return s.to;
   }
 
   animateFielders(T) {
@@ -889,12 +928,17 @@ export class Game {
       const chaser = f.f === fl || (f.kind === 'boundary' && f.chaser === fl);
       if (!chaser) {
         // watch the ball, small movement
+        const rp = this.runPlan, thrown = rp && (f.kind === 'stop' || f.kind === 'drop') && T > f.t && fl.idx === (rp.endIdx === 0 ? 'k' : 'b');
+        if (thrown) { // to the stumps for the throw
+          const to = this.throwTo(), ta = this.throwArrive(), e = rp.endIdx, st = new THREE.Vector3(to.x + 0.1, 0, to.z + (e === 0 ? 0.4 : -0.4)), d = fl.start.distanceTo(st), v = P.clamp(d / Math.max(0.1, ta - 0.15 - f.t), 4, 8);
+          this.moveTo(h, fl.start, st, T - f.t, v); const there = Math.hypot(h.root.position.x - st.x, h.root.position.z - st.z) < 1.2;
+          if (there && T > ta - 0.3) { h.root.lookAt(f.p.x, 0, f.p.z); if (Math.hypot(f.p.x - h.root.position.x, f.p.z - h.root.position.z) < 0.5) h.root.rotation.set(0, e === 0 ? Math.PI : 0, 0); h.take(to, THREE.MathUtils.smoothstep(T, ta - 0.3, ta - 0.04)); }
+          else if (!there) { h.root.lookAt(st.x, 0, st.z); h.run(this.time * 11, 1); } else { h.root.lookAt(f.p.x, 0, f.p.z); h.crouch(this.time, 0.4); }
+          continue;
+        }
         if (fl.keeper) {
-          // keeper goes to stumps for throw
-          if (this.runPlan && (this.runPlan.endIdx === 0) && T > this.field.t) { this.moveTo(h, fl.start, new THREE.Vector3(0.3 * this.s, 0, 0.8), T - this.field.t, 5); h.keeperCrouch(this.time, 0.4); }
-          else h.keeperCrouch(this.time, 0.5);
+          h.keeperCrouch(this.time, 0.5);
         } else if (fl.idx === 'b') {
-          if (this.runPlan && this.runPlan.endIdx === 1 && T > this.field.t) this.moveTo(h, fl.start, new THREE.Vector3(0.4, 0, -PITCH - 0.6), T - this.field.t, 5);
           h.idle(this.time);
         } else {
           h.crouch(this.time, Math.max(0, 0.45 - T * 0.4));
@@ -907,7 +951,7 @@ export class Game {
       if (f.kind === 'boundary') {
         const e = this.hit.samples[this.hit.samples.length - 1];
         target = new THREE.Vector3(e.x * 0.97, 0, e.z * 0.97 + P.FIELD_CZ * 0.03); tArr = f.t + 0.8;
-      } else { target = new THREE.Vector3(f.p.x, 0, f.p.z); tArr = f.t; }
+      } else { this.fieldIt(fl, T); continue; }
       const react = fl.keeper ? 0.12 : 0.28;
       const start = fl.start;
       const total = Math.max(0.01, tArr - react);
@@ -916,21 +960,21 @@ export class Game {
       const pos = start.clone().lerp(target, k);
       h.root.position.copy(pos);
       const moving = k > 0 && k < 1 && start.distanceTo(target) > 0.6;
-      if (T < f.t || f.kind === 'boundary') {
+      {
         if (moving) { h.root.lookAt(target.x, 0, target.z); h.run(this.time * 11, 1); }
         else { const bp = this.ballMesh.position; h.root.lookAt(bp.x, 0, bp.z); h.crouch(this.time, 0.5); }
-        if (f.kind === 'catch' && T > f.t - 0.35) h.catchPose(1);
-        if (f.dive && T > f.t - 0.3) h.dive(Math.min(1, (T - f.t + 0.3) / 0.3));
-      } else if (f.kind === 'catch') {
-        h.celebrate(this.time);
-      } else if (f.kind === 'stop' || f.kind === 'drop') {
-        const ts = this.throwStart();
-        const ez = this.runPlan.endIdx === 0 ? 0 : -PITCH;
-        h.root.lookAt(0, 0, ez);
-        if (T < ts) h.crouch(this.time, 0.8);
-        else h.throwAction(Math.min(1, (T - ts + 0.25) / 0.6));
       }
     }
+  }
+  // the fielder on the ball: get there, take it, then throw, celebrate or chase what was dropped
+  fieldIt(fl, T) {
+    const f = this.field, h = fl.ref.h, react = fl.keeper ? 0.12 : 0.28, drop = f.kind === 'drop', t1 = drop ? f.tc : f.t; let p1 = drop ? f.pc : f.p;
+    if (T > t1 && p1.y > 1.6) p1 = { ...p1, y: Math.max(1.6, p1.y - 5 * (T - t1)) }; // back down to earth with it
+    if (T < t1 + (drop ? 0.12 : f.kind === 'catch' ? 0.4 : 0.1)) { f.at = this.goTake(h, T, react, t1, fl.start, p1, f.dir, (drop ? f.pc : f.p).y); return; }
+    if (f.kind === 'catch') { if (this.qte && this.qte.state === 'wait') h.take(new THREE.Vector3(p1.x, p1.y, p1.z), 1); else h.celebrate(this.time); return; }
+    if (drop && T < f.t + 0.1) { this.goTake(h, T, f.tc + 0.3, f.t, f.at || fl.start, f.p, null); return; }
+    // gathered: turn, wind up and let go exactly at throwStart
+    const ts = this.throwStart(), g0 = f.t + (ts - f.t) * 0.3; h.root.lookAt(0, 0, this.runPlan.endIdx === 0 ? 0 : -PITCH); h.throwAction(Math.min(1, 0.68 * Math.max(0, T - g0) / (ts - g0)));
   }
   moveTo(h, from, to, t, speed) {
     const d = from.distanceTo(to); const k = Math.min(1, t * speed / Math.max(d, 0.01));
@@ -1044,6 +1088,7 @@ export class Game {
     const pre = S.filter((q, i) => q.t <= pad.t && (i % 3 === 0)), post = S.filter(q => q.t >= pad.t - 0.01 && q.z < 0.02);
     rv.pre = pre; rv.tubes = [tube(pre, '#ff4d4d'), tube(post.length > 1 ? post : [S[S.length - 2], S[S.length - 1]], '#4dabf7')];
     for (const h of [this.hStriker, this.hKeeper, this.hBowler, this.hNon, this.umpires[0]]) h.root.visible = false;
+    if (this.impact) { this.hStriker.unsnap(this.impact); this.hStriker.root.visible = true; } // the batter as they were when it hit them
     this.stadium.resetStumps(); this.trail.visible = false; this.ballShadow.visible = false;
     this.ui.reviewPanel({ title: (rv.ai ? (rv.side ? 'Bowling side' : 'Batter') + ' reviews' : 'You review') + ' · on-field: ' + (rv.onfield ? 'OUT' : 'NOT OUT'), rows: rv.rows, step: -1 });
   }
@@ -1051,7 +1096,7 @@ export class Game {
     const rv = this.rv; rv.t += dt; const S = this.ball.sim.samples, pad = this.ball.sim.cross.pad;
     const k = P.clamp((rv.t - 0.4) / 1.5, 0, 1); const q = P.sampleAt(S, pad.t * k); this.ballMesh.position.set(q.x, q.y, q.z);
     rv.tubes[0].visible = k > 0; rv.tubes[0].geometry.setDrawRange(0, Math.floor(rv.tubes[0].geometry.index.count * k / 60) * 60);
-    rv.tubes[1].visible = rv.t > 3.4;
+    rv.tubes[1].visible = rv.t > 3.4; const gh = 1 - 0.78 * THREE.MathUtils.smoothstep(rv.t, 3, 3.4); if (gh !== rv.gh) { rv.gh = gh; this.hStriker.ghost(gh); } // see through to the stumps
     const step = rv.t < 2.1 ? -1 : rv.t < 2.9 ? 0 : rv.t < 3.8 ? 1 : rv.t < 4.8 ? 2 : 3;
     if (step !== rv.step) { rv.step = step; this.audio.click(); this.ui.reviewPanel({ step, verdict: step === 3 ? (rv.final ? 'OUT' : 'NOT OUT') : null }); }
     if (rv.t > 6.6) this.finishReview();
@@ -1065,6 +1110,7 @@ export class Game {
     this.ui.toast(rv.final !== rv.onfield ? 'Decision overturned, review kept' : lost ? 'Review lost' : "Umpire's call, review kept", 2200);
   }
   endReview() {
+    if (this.hStriker) this.hStriker.ghost(1);
     if (this.rv && this.rv.tubes) { for (const t of this.rv.tubes) { this.scene.remove(t); t.geometry.dispose(); t.material.dispose(); } this.rv.tubes = null; for (const h of [this.hStriker, this.hKeeper, this.hBowler, this.hNon, this.umpires[0]]) if (h) h.root.visible = true; }
     this.ui.reviewPanel(null);
   }
@@ -1105,14 +1151,16 @@ export class Game {
 
   updateDead(dt) {
     this.deadT += dt;
+    if (this.padded && !this.impact) this.impact = this.hStriker.snap(); // for the review
     if (this.missed) this.animateBatter(); // finish the stroke
+    if (this.held) { const k = this.keep; this.hKeeper.take(new THREE.Vector3(k.x, k.y, k.z), 1); this.placeBall(this.hKeeper.heldBall(new THREE.Vector3())); }
     const d = this.fall; // off the pad or through the stumps, the ball does not hang in the air
     if (d && (d.wait -= dt) <= 0) { const q = this.ballMesh.position; d.y -= 9.8 * dt; let y = q.y + d.y * dt; if (y < P.BALL_R) { y = P.BALL_R; d.y = Math.abs(d.y) * 0.35; d.x *= 0.7; d.z *= 0.7; } this.placeBall({ x: q.x + d.x * dt, y, z: q.z + d.z * dt }); }
     if (this.signal) this.umpires[0].umpireSignal(this.signal, this.time);
     else if (this.outcome && this.outcome.wicket && this.outcome.wicket.type !== 'runout') { if (this.deadT > 0.6) this.umpires[0].umpireOut(this.time); }
     else if (this.outcome && this.outcome.boundary) this.umpires[0].umpireSignal(this.outcome.boundary, this.time);
     if (this.outcome && this.outcome.wicket) {
-      if (!this.missed || this.deadT > 0.7) (this.outcome.wicket.who === 'nonstriker' ? this.hNon : this.hStriker).dejected(this.time);
+      if (this.padded ? this.deadT > 1.7 && !this.rv : !this.missed || this.deadT > 0.7) (this.outcome.wicket.who === 'nonstriker' ? this.hNon : this.hStriker).dejected(this.time);
       this.hBowler.celebrate(this.time);
     }
     if (this.rv && this.rv.ai && this.deadT > 1.5) { this.startReview(); return; }

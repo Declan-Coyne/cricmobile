@@ -14,9 +14,10 @@ const _FWD = new THREE.Vector3(0, 0, 1), _q2 = new THREE.Quaternion(), _d = new 
 
 const _inv = new THREE.Matrix4(), _t = new THREE.Vector3(), _l = new THREE.Vector3(), _bl = new THREE.Vector3(), _sh = new THREE.Vector3(), _wr = new THREE.Vector3(), _Q = new THREE.Quaternion();
 const _p = new THREE.Vector3(), _dir = new THREE.Vector3(), _S = { hp: new THREE.Vector3(), dir: new THREE.Vector3(), body: [0, 0, 0, 0, 0] };
+const _tk = new THREE.Vector3(), _tl = new THREE.Vector3(), _tw = new THREE.Vector3(), _te = new THREE.Vector3(), _ca = new THREE.Vector3(), _cb = new THREE.Vector3();
 const _qa = new THREE.Quaternion(), _qy = new THREE.Quaternion(), _UP = new THREE.Vector3(0, 1, 0);
 // how long each kind of movement takes to ease in from whatever came before it
-const EASE = { swing: 0.07, stance: 0.24, leave: 0.1, bowlAction: 0.09, run: 0.17, dejected: 0.4, watch: 0.45, idle: 0.32, crouch: 0.28, celebrate: 0.22, raiseBat: 0.4, catchPose: 0.16, throwAction: 0.12, dive: 0.1, batDive: 0.08, umpireOut: 0.45, umpireSignal: 0.35 };
+const EASE = { swing: 0.07, stance: 0.24, leave: 0.1, bowlAction: 0.09, run: 0.17, dejected: 0.4, watch: 0.45, idle: 0.32, crouch: 0.28, celebrate: 0.22, raiseBat: 0.4, take: 0.16, throwAction: 0.12, dive: 0.1, batDive: 0.08, umpireOut: 0.45, umpireSignal: 0.35 };
 
 export class Human {
   // o: { shirt, pants, trim, capColor, skin, hair, hs, beard, seed, cm, build, name, num, team, head, pads, gloves, keeper, bat, longSleeve, umpire, shades, baggy }
@@ -288,11 +289,35 @@ export class Human {
     this.armPose('L', -1.2 * back + 0.6 * fw, 0.4, -0.3);
     this.legPose('L', -0.5 * back, 0.3, 0); this.legPose('R', 0.3 * back, 0.4, 0);
   }
-  catchPose(p) {
-    this.resetJoints();
-    this.armPose('L', -2.2, 0.25, -0.3); this.armPose('R', -2.2, -0.25, -0.3);
-    this.head.rotation.x = -0.4;
+  // both hands to the ball at w (world space): up for a high one, down for a low one, full stretch when it is wide. k: 0 getting ready, 1 there
+  take(w, k = 1) {
+    this.resetJoints(); this.root.updateMatrixWorld(true); const c = THREE.MathUtils.clamp, p = this.root.worldToLocal(_tk.copy(w)), low = c((1.25 - p.y) / 1.1, 0, 1), wide = Math.hypot(p.x, Math.max(0, Math.abs(p.z - 0.35) - 0.2)), dive = c((wide - 0.5) / 0.6, 0, 1) * k, I = p.x >= 0 ? 1 : -1, H = this.hips;
+    H.position.y = 0.98 - 0.4 * low * (1 - dive) - 0.45 * dive * low; H.rotation.set(0.6 * low * (1 - dive), 0, -I * 1.25 * dive); this.chest.rotation.set(0.55 * low * (1 - dive * 0.6), 0, 0);
+    this.head.rotation.x = p.y > 1.5 ? -0.5 : -0.35 * low; const y0 = H.position.y;
+    for (let n = 0; n < 5; n++) {
+      this.root.updateMatrixWorld(true); const q = this.chest.worldToLocal(_tl.copy(w));
+      for (const s of ['L', 'R']) { const S = this.arms[s].sh.position; _tw.copy(q); _tw.x += s === 'L' ? 0.045 : -0.045; _tw.addScaledVector(_te.copy(_tw).sub(S).normalize(), -0.09); this.armIK(s, _tw); }
+      const e = this.root.worldToLocal(this.cup(_te)).sub(p).negate(); if (e.lengthSq() < 4e-5) break; H.position.addScaledVector(e, k); H.position.y = Math.max(0.16, H.position.y);
+    }
+    const x = H.position.x, z = H.position.z;
+    if (dive > 0.25 || H.position.y > 1.02) { this.legPose('L', 0.15 + 0.2 * dive, 0.35, 0.4); this.legPose('R', -0.25, 0.55, 0.4); }
+    else { const b = low * 0.12; this.plant('L', x + 0.17 + b, ANKLE, z + 0.04 + b * 0.5, 0.25); this.plant('R', x - 0.17 - b, ANKLE, z - 0.06 - b * 0.4, -0.25); }
   }
+  // the middle of the cupped hands, a palm's length beyond the wrists
+  cup(out) {
+    const A = this.arms; this.root.updateMatrixWorld(true); A.L.hand.getWorldPosition(out).add(A.R.hand.getWorldPosition(_ca)).multiplyScalar(0.5);
+    A.L.sh.getWorldPosition(_ca).add(A.R.sh.getWorldPosition(_cb)).multiplyScalar(0.5); return out.addScaledVector(_cb.copy(out).sub(_ca).normalize(), 0.09 * this.size);
+  }
+  // where a held ball sits: between the hands while they are together, in the right hand once they part
+  heldBall(out) {
+    const A = this.arms; this.cup(out); A.R.hand.getWorldPosition(_ca); const gap = _ca.distanceTo(A.L.hand.getWorldPosition(_cb)); A.R.el.getWorldPosition(_cb);
+    return out.lerp(_ca.addScaledVector(_te.copy(_ca).sub(_cb).normalize(), 0.09 * this.size), THREE.MathUtils.smoothstep(gap, 0.18, 0.42));
+  }
+  // keep the pose as shown, to bring back later
+  snap() { const N = [this.root, ...this.nodes]; return N.map(n => [n.position.clone(), n.quaternion.clone()]); }
+  unsnap(S) { [this.root, ...this.nodes].forEach((n, i) => { n.position.copy(S[i][0]); n.quaternion.copy(S[i][1]); }); this.posed = false; }
+  // see-through, so what is behind can be seen
+  ghost(o) { this.root.traverse(n => { if (!n.isMesh) return; const M = n.material, t = o < 1; if (M.transparent !== t) { M.transparent = t; M.needsUpdate = true; } M.opacity = o; }); }
   celebrate(t) {
     this.resetJoints();
     const j = Math.abs(Math.sin(t * 7));
