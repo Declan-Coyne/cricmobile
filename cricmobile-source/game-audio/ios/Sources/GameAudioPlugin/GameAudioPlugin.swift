@@ -16,6 +16,7 @@ public class GameAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     private let queue = DispatchQueue(label: "game-audio", qos: .userInteractive)
     // Everything below is only touched on `queue`
     private var sounds: [String: [AVAudioPlayer]] = [:]
+    private var files: [String: (data: Data, voices: Int)] = [:] // kept to rebuild the players
     private var looping: String?
     private var foreground = true
 
@@ -23,6 +24,7 @@ public class GameAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         queue.async { self.configure() }
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(interrupted(_:)), name: AVAudioSession.interruptionNotification, object: nil)
+        nc.addObserver(self, selector: #selector(reset), name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
         nc.addObserver(self, selector: #selector(entered), name: UIApplication.didBecomeActiveNotification, object: nil)
         nc.addObserver(self, selector: #selector(left), name: UIApplication.didEnterBackgroundNotification, object: nil)
     }
@@ -33,16 +35,36 @@ public class GameAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         do { try s.setCategory(.playback, mode: .default, options: [.mixWithOthers]) } catch { CAPLog.print("GameAudio session: \(error)") }
     }
 
+    private func make(_ id: String) throws {
+        guard let f = files[id] else { return }
+        sounds[id] = try (0..<f.voices).map { _ in try AVAudioPlayer(data: f.data) }
+    }
+
+    // Returns nil once playing, or why it would not. A refused start gets the session switched back on and one more go
+    private func start(_ p: AVAudioPlayer) -> String? {
+        configure()
+        if p.play() { return nil }
+        do { try AVAudioSession.sharedInstance().setActive(true) } catch { return error.localizedDescription }
+        return p.play() ? nil : "player did not start"
+    }
+
     private func resumeLoop() {
         guard foreground, let id = looping, let p = sounds[id]?.first, !p.isPlaying else { return }
-        configure()
         p.numberOfLoops = -1
-        p.play()
+        if let e = start(p) { CAPLog.print("GameAudio loop: \(e)") }
     }
 
     @objc private func interrupted(_ n: Notification) {
         guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt, raw == AVAudioSession.InterruptionType.ended.rawValue else { return }
         queue.async { self.resumeLoop() }
+    }
+    // iOS restarted its audio service, which leaves every player dead
+    @objc private func reset() {
+        queue.async {
+            self.configure()
+            for id in self.files.keys { try? self.make(id) }
+            self.resumeLoop()
+        }
     }
     @objc private func entered() { queue.async { self.foreground = true; self.resumeLoop() } }
     @objc private func left() {
@@ -58,8 +80,8 @@ public class GameAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         let voices = max(1, call.getInt("voices") ?? 1)
         queue.async {
             do {
-                let players: [AVAudioPlayer] = try (0..<voices).map { _ in try AVAudioPlayer(data: data) }
-                self.sounds[id] = players
+                self.files[id] = (data, voices)
+                try self.make(id)
                 self.resumeLoop()
                 call.resolve()
             } catch { call.reject("cannot load \(id)", nil, error) }
@@ -69,12 +91,12 @@ public class GameAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func play(_ call: CAPPluginCall) {
         let id = call.getString("id") ?? ""
         queue.async {
-            if self.foreground, let ps = self.sounds[id], let p = ps.first(where: { !$0.isPlaying }) ?? ps.first {
-                self.configure()
-                p.currentTime = 0
-                p.play()
+            guard self.foreground, let ps = self.sounds[id], let p = ps.first(where: { !$0.isPlaying }) ?? ps.first else {
+                call.resolve(["playing": false, "error": self.foreground ? "sound not loaded" : "app in background"])
+                return
             }
-            call.resolve()
+            p.currentTime = 0
+            if let e = self.start(p) { call.resolve(["playing": false, "error": e]) } else { call.resolve(["playing": true]) }
         }
     }
 

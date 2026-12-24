@@ -3,7 +3,7 @@ import { buildDefaultTeams, styleHand, CSV_HEADER } from './data.js';
 import { Stadium } from './scene.js';
 import { Game } from './game.js';
 import { UI } from './ui.js';
-import { createAudio } from './audio.js';
+import { createAudio, oldInstall } from './audio.js';
 import * as R from './rules.js';
 import * as S from './series.js';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
@@ -49,7 +49,7 @@ const LS = {
   del(k) { try { localStorage.removeItem(k); } catch (e) { } },
 };
 
-const DEFAULT_SETTINGS = { diffBatPace: 'normal', diffBatSpin: 'normal', diffBowl: 'normal', quality: 'high', camera: 'broadcast', sound: true, crowdNoise: false, pitchMarker: true, batAssist: false, trail: true, time: 'day', running: 'manual', catching: 'manual', replays: true, commentary: true, pickBatter: true, customFields: {} };
+const DEFAULT_SETTINGS = { diffBatPace: 'normal', diffBatSpin: 'normal', diffBowl: 'normal', quality: 'high', camera: 'broadcast', sound: true, loud: false, crowdNoise: false, pitchMarker: true, batAssist: false, trail: true, time: 'day', running: 'manual', catching: 'manual', replays: true, commentary: true, pickBatter: true, customFields: {} };
 const KEYS = ['cm_settings', 'cm_teams', 'cm_match', 'cm_series', 'cm_modes', 'cm_stats', 'cm_manager'];
 
 class App {
@@ -60,13 +60,14 @@ class App {
     this.series = LS.get('cm_series', null);
     this.modes = LS.get('cm_modes', {}); this.stats = { ...emptyStats(), ...LS.get('cm_stats', {}) };
     this.mgr = LS.get('cm_manager', null); attach(this.teams, this.mgr);
-    this.audio = createAudio(); this.audio.setOn(this.settings.sound); this.audio.setCrowd(this.settings.crowdNoise);
+    this.audio = createAudio(); this.audio.setLoud(this.settings.loud); this.audio.setOn(this.settings.sound); this.audio.setCrowd(this.settings.crowdNoise);
     this.initRenderer();
     this.stadium = new Stadium(this.scene, this.settings.quality, this.homeGround());
     this.ui = new UI(this);
     this.game = new Game({ renderer: this.renderer, scene: this.scene, camera: this.camera, stadium: this.stadium, audio: this.audio, ui: this.ui, settings: this.settings, getTeams: () => this.teams, save: () => this.saveMatch(), saveSettings: () => this.saveSettings() });
     this.ui.mainMenu();
     if (LS.get('cm_seen', '') !== VERSION) { if (LS.get('cm_settings', null) || this.stats.matches) this.ui.whatsNew(); LS.set('cm_seen', VERSION); } // not for brand new players
+    if (oldInstall() && !LS.get('cm_oldsound', false)) { LS.set('cm_oldsound', true); this.ui.oldSound(); }
     this.last = performance.now();
     this.renderer.setAnimationLoop(() => this.frame());
     document.addEventListener('visibilitychange', () => { if (document.hidden) { this.audio.sleep(); this.saveMatch(); } else this.audio.wake(); });
@@ -128,7 +129,7 @@ class App {
   }
 
   // ----- persistence -----
-  saveSettings() { LS.set('cm_settings', this.settings); this.audio.setOn(this.settings.sound); this.audio.setCrowd(this.settings.crowdNoise); }
+  saveSettings() { LS.set('cm_settings', this.settings); this.audio.setLoud(this.settings.loud); this.audio.setOn(this.settings.sound); this.audio.setCrowd(this.settings.crowdNoise); }
   saveTeams() { LS.set('cm_teams', this.teams); }
   resetTeams() { // a career player survives a squad reset
     const c = this.modes.career, me = c && R.findPlayer(this.teams, c.pid);

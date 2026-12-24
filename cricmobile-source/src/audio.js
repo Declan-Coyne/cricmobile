@@ -6,10 +6,20 @@ class Audio {
   init() {
     if (this.ctx) { this.wake(); return; }
     const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
-    try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch (e) { } // mix with the user's music and stay out of Now Playing; follows the silent switch
+    this.session();
     this.ctx = new AC();
     this.master = this.ctx.createGain(); this.master.gain.value = this.on ? 0.9 : 0; this.master.connect(this.ctx.destination);
     this.noise(); this.ambience();
+  }
+  // 'ambient' mixes with the user's music and stays out of Now Playing, but follows the silent switch; 'playback' is the other way round
+  session() { try { if (navigator.audioSession) navigator.audioSession.type = this.loud ? 'playback' : 'ambient'; } catch (e) { } }
+  setLoud(v) { this.loud = v; if (this.ctx) this.session(); }
+  // play the stumps and say what happened
+  async test() {
+    this.init(); if (!this.ctx) return 'This browser cannot play sound';
+    await Promise.race([this.ctx.resume().catch(() => { }), new Promise(r => setTimeout(r, 800))]);
+    if (this.ctx.state !== 'running') return 'Sound is blocked. Close and reopen the app, then try again';
+    this.stumps(); return 'Played. Nothing? Turn the volume up, or take the phone off mute';
   }
   noise() {
     // noise buffer
@@ -99,6 +109,12 @@ class NativeAudio {
     for (let q = 0; q <= 4; q++) this._load('bat', [q / 4]);
     this._loop();
   }
+  setLoud() { } // always plays on mute
+  async test() {
+    this.init(); const id = await this._load('stumps'); if (!id) return 'The sound could not be made. Close and reopen the app';
+    try { const r = await this.plugin.play({ id }); return r && r.playing === false ? 'The iPhone refused to play it' + (r.error ? ': ' + r.error : '') : 'Played. Nothing? Turn the volume up while it plays'; }
+    catch (e) { return 'The sound player failed: ' + ((e && e.message) || e); }
+  }
   wake() { } // the plugin pauses and resumes itself with the app
   sleep() { }
   setOn(v) { this.on = v; this._loop(); }
@@ -135,5 +151,6 @@ class NativeAudio {
 }
 for (const k of ['edge', 'bounce', 'pad', 'stumps', 'gloves', 'click']) NativeAudio.prototype[k] = function () { this._play(k); };
 
-// App installs from before the plugin existed still use web audio
+// App installs from before the plugin existed (build 15) still use web audio, which cannot play on mute without stopping the user's music
+export const oldInstall = () => Capacitor.isNativePlatform() && !Capacitor.isPluginAvailable('GameAudio');
 export const createAudio = () => Capacitor.isPluginAvailable('GameAudio') ? new NativeAudio(registerPlugin('GameAudio')) : new Audio();
