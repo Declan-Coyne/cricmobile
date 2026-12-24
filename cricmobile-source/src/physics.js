@@ -340,7 +340,9 @@ export function planFielding(hit, fielders) {
         if (f.keeper) pc += 0.04; else if (cordon) pc += 0.1; // slips are specialists
         pc = clamp(pc, 0.08, 0.98);
         const caught = Math.random() < pc;
-        best = { kind: caught ? 'catch' : 'drop', f, t: b.t, p: { x: b.x, y: b.y, z: b.z }, pc, i };
+        // no need to leap for one that is dropping to them: let it come down to the chest if they can still get there
+        let j = i; if (b.y > 1.6 && b.y < a.y) { for (let n = i; n < S.length && S[n].air && S[n].y > 1; n++) { const c = S[n]; if (Math.max(0, Math.hypot(c.x - f.x, c.z - f.z) - 0.5) > Math.max(0, c.t - react) * f.speed * 0.9) break; j = n; if (c.y <= 1.55) break; } }
+        const c = S[j]; best = { kind: caught ? 'catch' : 'drop', f, t: c.t, p: { x: c.x, y: c.y, z: c.z }, pc, i: j };
         break;
       } else if (b.y <= 1.4) {
         // ground stop
@@ -362,10 +364,19 @@ export function planFielding(hit, fielders) {
     const tArrive = Math.max(hit.duration, 0.3 + nd / nf.speed);
     return { kind: 'stop', f: nf, t: tArrive, p: { x: e.x, y: BALL_R, z: e.z }, i: S.length - 1 };
   }
-  if (best.kind === 'drop') {
-    best.t += 0.7; // fumble then gather
-  }
+  const a = S[Math.max(0, best.i - 8)], dx = best.p.x - a.x, dz = best.p.z - a.z, L = Math.hypot(dx, dz); if (L > 0.05) best.dir = { x: dx / L, z: dz / L }; // the way the ball is travelling
+  if (best.kind === 'drop') fumble(best);
   return best;
+}
+
+// Put down: at f.t the ball comes off the hands at f.p, falls and rolls. The fielder has to go after it, so f.t and f.p become when and where it is picked up.
+export function fumble(f) {
+  f.tc = f.t; f.pc = { ...f.p }; const D = f.dir || { x: 0, z: 1 }; let a = Math.atan2(D.x, D.z) + rnd(-1.1, 1.1), v = rnd(1.2, 2.6);
+  if (distToCentre(f.p.x, f.p.z) > BOUNDARY_R - 6) a = Math.atan2(-f.p.x, FIELD_CZ - f.p.z) + rnd(-0.7, 0.7); // not over the rope
+  f.fum = simulateHit(f.p, { x: Math.sin(a) * v, y: f.p.y < 1.5 ? rnd(1.2, 2.4) : rnd(0.2, 1), z: Math.cos(a) * v });
+  const S = f.fum.samples, tg = f.fum.firstBounce ? f.fum.firstBounce.t : 0; let g = Math.max(tg + 0.45, 1.25 + Math.random() * 0.4), p = sampleAt(S, g);
+  while (p.y > 0.3 && g < 4) { g += 0.05; p = sampleAt(S, g); }
+  f.t = f.tc + g; f.p = { x: p.x, y: p.y, z: p.z }; return f;
 }
 
 function nearestChaser(hit, fielders) {
