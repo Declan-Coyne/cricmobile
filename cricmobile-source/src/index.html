@@ -214,6 +214,14 @@ table.card tr.me td{color:var(--gold)}table.card tr.cut td{border-bottom:2px sol
 .chips.tabs{flex-wrap:nowrap;gap:6px;margin-bottom:10px}.chips.tabs .chip{flex:1;padding-left:0;padding-right:0;text-align:center}
 .p-row.locked{color:#b8c6e2}.p-row.locked .medal{color:var(--mute)}
 #hud.cine #banner,#hud.cine .banner,#hud.cine #toast{display:none!important}
+/* player editor */
+.pe-top{position:sticky;top:calc(var(--st) + 62px);z-index:2;height:min(34vh,290px);border-radius:14px;overflow:hidden;background:var(--panel2);border:1px solid var(--line);margin-bottom:12px;box-shadow:0 0 0 6px var(--bg)}
+.pe-top canvas{touch-action:pan-y}.pe-views{position:absolute;left:0;right:0;bottom:8px;display:flex;justify-content:center;gap:6px;pointer-events:none}.pe-views .chip{padding:8px 13px;font-size:13px}
+.pe-body>.btn{margin-top:4px}.pe-body>.form{margin-top:16px}
+.sws{display:flex;flex-wrap:wrap;gap:10px}.sw-c{width:42px;height:42px;border-radius:50%;border:2px solid rgba(255,255,255,.18);padding:0;position:relative;overflow:hidden}.sw-c.sel{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--gold)}
+.sw-c.any{background:conic-gradient(#e5484d,#f6c445,#3ddc84,#3987e5,#a855f7,#e5484d)}.sw-c input{position:absolute;inset:0;width:100%;height:100%;opacity:0}
+.sl{display:grid;grid-template-columns:72px 1fr 64px;align-items:center;gap:12px;min-height:44px;font-size:14px}.sl input{width:100%;accent-color:var(--gold)}.sl b{text-align:right}
+.pe-id{display:flex;justify-content:space-between;padding:12px;background:var(--panel);border-radius:12px;font-size:15px;margin:8px 0}.pe-id b{-webkit-user-select:text;user-select:text}
 /* field editor */
 .f-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.f-tile{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px;text-align:center}.f-tile.sel{border-color:var(--gold)}
 .f-pick{all:unset;display:block;width:100%;cursor:pointer}.f-pick span{font-size:13px;font-weight:600}.mini-f{width:100%;display:block}.f-new{aspect-ratio:1;display:flex;align-items:center;justify-content:center;font-size:34px;color:var(--mute)}

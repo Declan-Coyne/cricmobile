@@ -1,7 +1,7 @@
 // Ball-by-ball game controller: ties match rules, physics, AI, rendering and input together
 import * as THREE from 'three';
 import { Human } from './humans.js';
-import { lookFor, hash, SKINS } from './looks.js';
+import { kitOf, SKINS } from './looks.js';
 import * as P from './physics.js';
 import * as R from './rules.js';
 import * as AI from './ai.js';
@@ -91,18 +91,13 @@ export class Game {
   // ---------- setup ----------
   teamOf(pid) { return pid.split('_')[0]; }
   player(pid) { return R.findPlayer(this.getTeams(), pid); }
-  kitFor(pid, role) {
-    const teams = this.getTeams(); const t = teams[this.teamOf(pid)]; const p = this.player(pid);
-    const test = this.m && this.m.format === 'TEST';
-    const shirt = test ? '#f4f3ee' : t.kit[0], pants = test ? '#efeee6' : t.kit[2], trim = t.kit[1];
-    return { shirt, pants, trim, capColor: t.cap, ...lookFor(p, t.id) };
+  kitFor(pid) {
+    return kitOf(this.getTeams()[this.teamOf(pid)], this.player(pid), this.m && this.m.format === 'TEST');
   }
   getHuman(pid, role) {
     const key = pid + ':' + role;
     const was = this.humans.get(key); if (was) { this.humans.delete(key); this.humans.set(key, was); return was; } // most recently used last
-    const k = this.kitFor(pid, role); const p = this.player(pid); const t = this.getTeams()[this.teamOf(pid)];
-    const test = this.m && this.m.format === 'TEST';
-    const club = t.div != null, o = { ...k, num: p.num, name: (p.name.split(' ').slice(-1)[0] || '').toUpperCase(), team: (club ? t.name.split(' ').pop() : t.name).toUpperCase(), seedTeam: hash(t.id) };
+    const o = this.kitFor(pid), test = this.m && this.m.format === 'TEST';
     if (role === 'bat') Object.assign(o, { head: 'helmet', pads: true, gloves: true, bat: true });
     else if (role === 'keep') Object.assign(o, { head: 'helmet', pads: true, gloves: true, keeper: true });
     else { const r = o.seed % 10; Object.assign(o, { head: role === 'bowl' && o.hs !== 5 ? 'bare' : r < 7 || test ? (test && r > 6 ? 'hat' : 'cap') : 'bare', baggy: test, shades: role === 'field' && r % 4 === 1 && !this.stadium.night, far: role === 'field' }); }

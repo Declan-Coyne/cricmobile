@@ -21,13 +21,22 @@ const T = {}; for (const s of L.split(/[|\n]/)) { const [n, v] = s.split(':'); T
 export function hash(s) { let h = 7; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return (h ^ (h >>> 13)) >>> 0; }
 
 const TONE = { Light: [0, 0, 6], Medium: [1, 6], Brown: [2, 4, 4], Dark: [3, 5, 7] }; // skin colours used in MalePlayers.csv
-export function lookFor(p, tid) {
-  const x = csvExtra(p.name), tone = x && TONE[x.skin];
-  const nat = p.nat || tid, h = hash(p.name), t = T[p.name], b = BIAS[nat] || [0, 1, 2, 4, 5], fair = ['AUS', 'ENG', 'NZ', 'IRE'].includes(nat);
+// what a player looks like before anyone edits them
+export function baseLook(p, tid) {
+  const x = csvExtra(p), tone = x && TONE[x.skin];
+  const nat = p.nat || (x && x.nat) || tid, h = hash(p.name), t = T[p.name], b = BIAS[nat] || [0, 1, 2, 4, 5], fair = ['AUS', 'ENG', 'NZ', 'IRE'].includes(nat);
   const skin = tone ? (t && tone.includes(+t[0]) ? +t[0] : tone[h % tone.length]) : t ? +t[0] : b[h % b.length], light = skin === 0 || skin === 6;
   const hair = t ? t[2] : light && (fair || nat === 'SA' || nat === 'ZIM') ? 'bbdlg'[(h >>> 4) % 5] : 'k';
   const dark = skin === 5 || skin === 7;
   return { skin: SKINS[skin], hs: t ? +t[1] : dark ? [0, 1, 1, 2][(h >>> 6) % 4] : [1, 2, 2, 3, 2][(h >>> 6) % 5], hair: (x && x.hair) || HAIR[hair],
     beard: t ? +t[3] : fair ? [0, 0, 1, 1, 2][(h >>> 9) % 5] : [0, 1, 1, 2, 3][(h >>> 9) % 5],
-    cm: x && x.cm ? x.cm : t && t[4] ? +t[4] : 174 + ((h >>> 12) % 17) + (p.role === 'BOWL' && /F/.test(p.style || '') ? 5 : 0), build: 0.96 + ((h >>> 3) % 9) / 100, seed: h };
+    cm: x && x.cm ? x.cm : t && t[4] ? +t[4] : 174 + ((h >>> 12) % 17) + (p.role === 'BOWL' && /F/.test(p.style || '') ? 5 : 0), build: Math.round(96 + (h >>> 3) % 9) / 100, longSleeve: false, seed: h };
+}
+export const LOOK_KEYS = ['skin', 'hs', 'hair', 'beard', 'cm', 'build', 'longSleeve', 'seed'];
+export function lookFor(p, tid) { return { ...baseLook(p, tid), ...p.look }; } // p.look: set in the player editor
+export const shirtName = p => (p.shirt || p.name.split(' ').slice(-1)[0] || '').toUpperCase();
+// everything needed to draw a player in their team's kit; whites for Tests
+export function kitOf(t, p, test) {
+  return { shirt: test ? '#f4f3ee' : t.kit[0], pants: test ? '#efeee6' : t.kit[2], trim: t.kit[1], capColor: t.cap, ...lookFor(p, t.id),
+    num: p.num, name: shirtName(p), team: (t.div != null ? t.name.split(' ').pop() : t.name).toUpperCase(), seedTeam: hash(t.id) };
 }

@@ -42,6 +42,8 @@ import { emptyStats } from './stats.js';
 import { homeVenue } from './venues.js';
 import { attach } from './manager.js';
 import { setDetail } from './body.js';
+import { ensureUids, newUid, setLook, readLook, lookColumns } from './players.js';
+import { lookFor } from './looks.js';
 
 const LS = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
@@ -56,7 +58,7 @@ class App {
   constructor() {
     const saved = LS.get('cm_settings', {}), d = saved.difficulty; // older saves had one difficulty for everything
     this.settings = { ...DEFAULT_SETTINGS, ...(d ? { diffBatPace: d, diffBatSpin: d, diffBowl: d } : {}), ...saved };
-    this.teams = LS.get('cm_teams', null) || buildDefaultTeams();
+    this.teams = LS.get('cm_teams', null) || buildDefaultTeams(); if (ensureUids(this.teams)) this.saveTeams();
     this.series = LS.get('cm_series', null);
     this.modes = LS.get('cm_modes', {}); this.stats = { ...emptyStats(), ...LS.get('cm_stats', {}) };
     this.mgr = LS.get('cm_manager', null); attach(this.teams, this.mgr);
@@ -130,7 +132,7 @@ class App {
 
   // ----- persistence -----
   saveSettings() { LS.set('cm_settings', this.settings); this.audio.setLoud(this.settings.loud); this.audio.setOn(this.settings.sound); this.audio.setCrowd(this.settings.crowdNoise); }
-  saveTeams() { LS.set('cm_teams', this.teams); }
+  saveTeams() { LS.set('cm_teams', this.teams); attach(this.teams, this.mgr); } // clubs in the manager career show edited looks too
   resetTeams() { // a career player survives a squad reset
     const c = this.modes.career, me = c && R.findPlayer(this.teams, c.pid);
     this.teams = buildDefaultTeams(); attach(this.teams, this.mgr); if (me && this.teams[c.tid]) { this.teams[c.tid].players.push(me); this.saveTeams(); } else LS.del('cm_teams');
@@ -169,7 +171,7 @@ class App {
   exportCSV() {
     const rows = [CSV_HEADER];
     for (const t of Object.values(this.teams)) for (const p of t.players)
-      rows.push([t.id, p.name, p.num, p.age, p.role, p.bat, p.style, p.ovr, p.batSkill, p.bowlSkill, p.field, p.pos.T20, p.pos.ODI, p.pos.TEST].map(v => String(v).includes(',') ? `"${v}"` : v).join(','));
+      rows.push([t.id, p.name, p.num, p.age, p.role, p.bat, p.style, p.ovr, p.batSkill, p.bowlSkill, p.field, p.pos.T20, p.pos.ODI, p.pos.TEST, p.uid, p.shirt || '', ...lookColumns(p, t.id)].map(v => String(v).includes(',') ? `"${v}"` : v).join(','));
     return rows.join('\n');
   }
   importPlayers(text, replace) {
@@ -177,7 +179,8 @@ class App {
     try {
       if (text[0] === '{') {
         const obj = JSON.parse(text);
-        for (const [id, t] of Object.entries(obj)) if (t.players) this.teams[id] = t;
+        for (const [id, t] of Object.entries(obj)) if (t.players) { this.teams[id] = t; for (const p of t.players) if (p.look) setLook(p, { ...lookFor({ ...p, look: null }, id), ...readLook(p.look) }, id); }
+        ensureUids(this.teams);
         this.saveTeams(); return Object.values(obj).reduce((a, t) => a + (t.players ? t.players.length : 0), 0);
       }
       const lines = text.split(/\r?\n/).filter(l => l.trim());
@@ -185,11 +188,11 @@ class App {
       let header = split(lines[0]).map(s => s.toLowerCase().replace(/[^a-z0-9]/g, '_'));
       let start = 1;
       if (!header.includes('name')) { header = CSV_HEADER.split(','); start = 0; }
-      const idx = k => { const alts = { team: ['team', 'country', 'nation'], name: ['name', 'player'], number: ['number', 'num', 'no', 'shirt', 'shirt_no', 'jersey'], age: ['age'], role: ['role', 'player_role'], bat_hand: ['bat_hand', 'batting_hand', 'bats', 'bat'], bowl_style: ['bowl_style', 'bowling_style', 'style', 'bowling'], overall: ['overall', 'ovr', 'rating'], batting: ['batting', 'bat_skill', 'batting_skill', 'batting_rating'], bowling: ['bowling', 'bowl_skill', 'bowling_skill', 'bowling_rating'], fielding: ['fielding', 'field', 'fld'], t20_pos: ['t20_pos', 't20', 't20_position'], odi_pos: ['odi_pos', 'odi', 'odi_position'], test_pos: ['test_pos', 'test', 'test_position'] }[k] || [k]; for (const a of alts) { const i = header.indexOf(a); if (i >= 0) return i; } return -1; };
+      const idx = k => { const alts = { team: ['team', 'country', 'nation'], name: ['name', 'player'], number: ['number', 'num', 'no', 'shirt', 'shirt_no', 'jersey'], age: ['age'], role: ['role', 'player_role'], bat_hand: ['bat_hand', 'batting_hand', 'bats', 'bat'], bowl_style: ['bowl_style', 'bowling_style', 'style', 'bowling'], overall: ['overall', 'ovr', 'rating'], batting: ['batting', 'bat_skill', 'batting_skill', 'batting_rating'], bowling: ['bowling', 'bowl_skill', 'bowling_skill', 'bowling_rating'], fielding: ['fielding', 'field', 'fld'], t20_pos: ['t20_pos', 't20', 't20_position'], odi_pos: ['odi_pos', 'odi', 'odi_position'], test_pos: ['test_pos', 'test', 'test_position'], player_id: ['player_id', 'id', 'uid'], shirt_name: ['shirt_name', 'name_on_shirt'], height_cm: ['height_cm', 'height', 'height__cm_'], skin: ['skin', 'skin_colour', 'skin_color'], hair_style: ['hair_style', 'hair'], hair_colour: ['hair_colour', 'hair_color'] }[k] || [k]; for (const a of alts) { const i = header.indexOf(a); if (i >= 0) return i; } return -1; };
       const I = {}; for (const k of CSV_HEADER.split(',')) I[k] = idx(k);
       const roleMap = r => { r = (r || '').toUpperCase().replace(/[^A-Z]/g, ''); if (['BAT', 'BATTER', 'BATSMAN'].includes(r)) return 'BAT'; if (['WK', 'WICKETKEEPER', 'KEEPER', 'WKBAT', 'WICKETKEEPERBATTER'].includes(r)) return 'WK'; if (['BAR', 'BATAR', 'BATTINGALLROUNDER', 'BATALLROUND', 'BATALLROUNDER'].includes(r)) return 'BAR'; if (['BWAR', 'BOWLAR', 'BOWLINGALLROUNDER', 'BOWLALLROUND', 'BOWLALLROUNDER', 'AR', 'ALLROUNDER'].includes(r)) return 'BWAR'; if (['BOWL', 'BOWLER'].includes(r)) return 'BOWL'; return 'BAT'; };
       const styleMap = s => { s = (s || '-').toUpperCase().replace(/\s+/g, ''); const ok = ['RF', 'RFM', 'RM', 'LF', 'LFM', 'LM', 'OB', 'LB', 'SLA', 'LWS', '-']; if (ok.includes(s)) return s; if (s.includes('OFF')) return 'OB'; if (s.includes('LEG')) return 'LB'; if (s.includes('ORTHODOX')) return 'SLA'; if (s.includes('WRIST') || s.includes('CHINAMAN')) return 'LWS'; if (s.startsWith('LEFT') || s.startsWith('L')) return s.includes('MED') ? (s.includes('FAST') ? 'LFM' : 'LM') : 'LF'; if (s.startsWith('RIGHT') || s.startsWith('R')) return s.includes('MED') ? (s.includes('FAST') ? 'RFM' : 'RM') : 'RF'; return '-'; };
-      const cleared = new Set(); let n = 0;
+      const cleared = new Set(), done = new Set(); let n = 0;
       for (let li = start; li < lines.length; li++) {
         const f = split(lines[li]);
         const g = k => I[k] >= 0 ? f[I[k]] : undefined;
@@ -197,20 +200,25 @@ class App {
         if (!this.teams[tid]) this.teams[tid] = { id: tid, name: tid, short: tid.slice(0, 3), cat: 'Custom', kit: ['#334', '#ccc', '#223'], cap: '#223', players: [] };
         const t = this.teams[tid];
         if (replace && !cleared.has(tid)) { t.players = []; cleared.add(tid); }
-        let p = t.players.find(x => x.name.toLowerCase() === name.toLowerCase());
-        if (!p) { p = { id: tid + '_i' + Date.now().toString(36) + li, name, num: 0, age: 25, role: 'BAT', bat: 'R', style: '-', bowlHand: 'R', ovr: 70, batSkill: 70, bowlSkill: 10, field: 70, pos: { T20: 0, ODI: 0, TEST: 0 } }; t.players.push(p); }
+        const uid = (g('player_id') || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 24);
+        let p = (uid && t.players.find(x => x.uid === uid)) || t.players.find(x => x.name.toLowerCase() === name.toLowerCase() && !(uid && done.has(x))); // two people can share a name if they have their own IDs
+        if (p && p.name !== name) { const l = lookFor(p, tid); p.name = name; setLook(p, l, tid); } // a new name keeps the old face
+        if (!p) { p = { uid: uid || newUid(), id: tid + '_i' + Date.now().toString(36) + li, name, num: 0, age: 25, role: 'BAT', bat: 'R', style: '-', bowlHand: 'R', ovr: 70, batSkill: 70, bowlSkill: 10, field: 70, pos: { T20: 0, ODI: 0, TEST: 0 } }; t.players.push(p); }
         const num = v => { const x = parseInt(v, 10); return isNaN(x) ? undefined : x; };
         const set = (k, v) => { if (v !== undefined && v !== '') p[k] = v; };
         set('num', num(g('number'))); set('age', num(g('age')));
         if (g('role')) p.role = roleMap(g('role'));
         if (g('bat_hand')) p.bat = /^l/i.test(g('bat_hand')) ? 'L' : 'R';
-        if (g('bowl_style')) { p.style = styleMap(g('bowl_style')); p.bowlHand = styleHand(p.style); }
+        if (g('bowl_style')) { const st = styleMap(g('bowl_style')); if (st !== p.style) { p.style = st; p.bowlHand = styleHand(st); } }
         set('ovr', num(g('overall'))); set('batSkill', num(g('batting'))); set('bowlSkill', num(g('bowling'))); set('field', num(g('fielding')));
         const pos = { ...p.pos };
         if (num(g('t20_pos')) !== undefined) pos.T20 = num(g('t20_pos'));
         if (num(g('odi_pos')) !== undefined) pos.ODI = num(g('odi_pos'));
         if (num(g('test_pos')) !== undefined) pos.TEST = num(g('test_pos'));
-        p.pos = pos;
+        p.pos = pos; done.add(p);
+        if (g('shirt_name') !== undefined) { if (g('shirt_name')) p.shirt = g('shirt_name').slice(0, 14); else delete p.shirt; }
+        const lk = readLook({ cm: g('height_cm'), build: g('build'), skin: g('skin'), hs: g('hair_style'), hair: g('hair_colour'), beard: g('beard'), longSleeve: g('sleeves') });
+        if (Object.keys(lk).length) setLook(p, { ...lookFor(p, tid), ...lk }, tid);
         n++;
       }
       this.saveTeams();

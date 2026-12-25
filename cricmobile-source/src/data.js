@@ -112,7 +112,7 @@ export function isPace(style) { return ['RF', 'RFM', 'RM', 'LF', 'LFM', 'LM'].in
 const ROLE_MAP = { 'Batter': 'BAT', 'Batting All-Rounder': 'BAR', 'Bowling All-Rounder': 'BWAR', 'Bowler': 'BOWL', 'Wicketkeeper': 'WK' };
 const STYLE_MAP = { 'Finger Spin': ['OB', 'SLA'], 'Wrist Spin': ['LB', 'LWS'], 'Medium': ['RM', 'LM'], 'Fast-Medium': ['RFM', 'LFM'], 'Fast': ['RF', 'LF'] };
 const SKIN = { Light: '#f1c9a5', Medium: '#d9a37e', Brown: '#a8754f', Dark: '#4a2f1d' };
-const HAIR = { 'Black': '#111111', 'Dark brown': '#2e1d12', 'Brown': '#5a3a22', 'Light brown': '#8a6440', 'Auburn': '#7a3a1c', 'Blonde': '#d9b56a' };
+export const HAIR = { 'Black': '#111111', 'Dark brown': '#2e1d12', 'Brown': '#5a3a22', 'Light brown': '#8a6440', 'Auburn': '#7a3a1c', 'Blonde': '#d9b56a' };
 const SLOT = { 'Opener': 0, 'Top Order': 1, 'Middle Order': 2, 'Lower Order': 3, 'Tailender': 4 };
 
 function splitCSV(line) {
@@ -154,21 +154,30 @@ function pickXI(ps, slot, cat) {
   return xi.sort((a, b) => a.slot[slot] - b.slot[slot] || b.batSkill - a.batSkill);
 }
 
-// Extra columns that do not live on the saved players: looked up by name, so older saves get them too.
+// Every person in the CSV has a permanent "Player ID". A row added without one (or a copied row) gets one worked out from name and birthday.
+function csvRows() {
+  const lines = CSV.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim()), H = splitCSV(lines[0]), seen = new Set();
+  return lines.slice(1).map(l => {
+    const f = splitCSV(l), o = {}; H.forEach((k, i) => o[k] = f[i] || '');
+    o.name = (o['First name'] + ' ' + o['Last name']).trim();
+    let id = o['Player ID']; if (!id || seen.has(id)) { const base = id = 'X' + hash(o.name + o.DOB).toString(36).toUpperCase(); for (let n = 2; seen.has(id); n++) id = base + n; }
+    seen.add(id); o.uid = id; return o;
+  });
+}
+const natCode = n => TEAMS[n] ? TEAMS[n][0] : CARIB.includes(n) ? 'WI' : null;
+
+// Extra columns that do not live on the saved players: looked up by player ID, or by name for older saves.
 let EXTRA = null;
-export function csvExtra(name) {
+export function csvExtra(p) {
   if (!EXTRA) {
-    EXTRA = new Map(); const L = CSV.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim()), H = splitCSV(L[0]), at = k => H.indexOf(k);
-    const F = at('First name'), S = at('Last name'), sk = at('Skin colour'), hr = at('Hair colour'), cm = at('Height (cm)'), pt = at('Potential');
-    for (const l of L.slice(1)) { const f = splitCSV(l), n = (f[F] + ' ' + f[S]).trim(); if (!EXTRA.has(n)) EXTRA.set(n, { skin: f[sk], hair: HAIR[f[hr]], cm: +f[cm] || 0, pot: +f[pt] || 0 }); }
+    EXTRA = new Map();
+    for (const r of csvRows()) { const x = { skin: r['Skin colour'], hair: HAIR[r['Hair colour']], cm: +r['Height (cm)'] || 0, pot: +r.Potential || 0, nat: natCode(r.Nationality) }; EXTRA.set('#' + r.uid, x); if (!EXTRA.has(r.name)) EXTRA.set(r.name, x); }
   }
-  return EXTRA.get(name) || null;
+  return EXTRA.get('#' + p.uid) || EXTRA.get(p.name) || null;
 }
 
 export function buildDefaultTeams() {
-  const lines = CSV.replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim());
-  const H = splitCSV(lines[0]);
-  const rows = lines.slice(1).map(l => { const f = splitCSV(l); const o = {}; H.forEach((k, i) => o[k] = f[i] || ''); return o; });
+  const rows = csvRows();
   // Unknown skin: weighted guess from the known skin tones of the same nationality (deterministic per name).
   const known = {};
   for (const r of rows) if (SKIN[r['Skin colour']]) (known[r.Nationality] = known[r.Nationality] || []).push(r['Skin colour']);
@@ -184,7 +193,7 @@ export function buildDefaultTeams() {
       .sort((a, b) => b.Overall - a.Overall).slice(0, 8).forEach(r => (r.callUps = r.callUps || []).push(name));
   }
   for (const r of rows) {
-    const name = (r['First name'] + ' ' + r['Last name']).trim();
+    const name = r.name;
     const pool = known[r.Nationality] || all;
     const skin = SKIN[r['Skin colour']] || SKIN[pool[hash(name) % pool.length]];
     const role = ROLE_MAP[r.Role] || 'BAT';
@@ -195,7 +204,7 @@ export function buildDefaultTeams() {
     for (const tn of [...teamsOf(r), ...(r.callUps || [])]) {
       const t = TEAMS[tn] && teams[TEAMS[tn][0]]; if (!t) continue;
       t.players.push({
-        id: t.id + '_' + t.players.length, name, num: +r['Player number'] || 0, age: a, role,
+        id: t.id + '_' + t.players.length, uid: r.uid, name, num: +r['Player number'] || 0, age: a, role,
         bat: /^l/i.test(r['Batting hand']) ? 'L' : 'R', style, bowlHand: style === '-' ? (lefty ? 'L' : 'R') : styleHand(style),
         ovr, batSkill: +r['Batting OVR'] || 30, bowlSkill: +r['Bowling OVR'] || 10,
         // shortcut: the CSV has no fielding rating, so it is derived from overall + age; add a column to override.
@@ -231,4 +240,4 @@ export function defaultKeeper(t, xi, fmt) {
   return ps.sort((a, b) => b.field - a.field)[0].id;
 }
 
-export const CSV_HEADER = 'team,name,number,age,role,bat_hand,bowl_style,overall,batting,bowling,fielding,t20_pos,odi_pos,test_pos';
+export const CSV_HEADER = 'team,name,number,age,role,bat_hand,bowl_style,overall,batting,bowling,fielding,t20_pos,odi_pos,test_pos,player_id,shirt_name,height_cm,build,skin,hair_style,hair_colour,beard,sleeves';
