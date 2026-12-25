@@ -1,6 +1,13 @@
 // The one place the version lives. 1.X.Y: new features bump X and reset Y to 0, a release of only fixes bumps Y.
 // Add an entry at the top for every release; the build reads it and the game shows it as "What's new".
 export const CHANGES = [
+  { v: '1.8.0', title: 'The Player Editor', items: [
+    'A proper player editor with a live 3D preview: skin, hair style and colour, facial hair, height, build and sleeves. Find it in Teams, then tap a player.',
+    'Change the shirt number and the name on the shirt, and see them on the back.',
+    'Every player now has their own ID. Edit someone once and they change in every team they play for, and look the same in all of them.',
+    'Your career player can be edited too, from the career page.',
+    'Exported players carry their ID and look, and importing matches on the ID.',
+  ] },
   { v: '1.7.3', title: 'Safe Hands', items: [
     'Fielders now get their hands to the ball. Catches, stops and throws at the stumps are taken where the ball really is.',
     'A dropped catch comes off the hands and falls, and the fielder has to pick it up before throwing. No more ball jumping back into their hands to run you out.',

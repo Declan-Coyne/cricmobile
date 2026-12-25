@@ -4,6 +4,7 @@ import * as AI from './ai.js';
 import { matchTotals, blankPlayer, addToPlayer } from './stats.js';
 import { defaultXI, defaultKeeper } from './data.js';
 export { defaultXI, defaultKeeper };
+import { newUid } from './players.js';
 import { PITCHES, WEATHER } from './conditions.js';
 
 const pickOf = o => { const k = Object.keys(o); return k[Math.floor(Math.random() * k.length)]; };
@@ -33,7 +34,7 @@ const ROLE_START = { BAT: [66, 18, 66], BAR: [62, 58, 66], BWAR: [56, 63, 66], B
 const ROLE_POS = { BAT: 4, BAR: 6, BWAR: 7, BOWL: 9, WK: 7 };
 export function newCareer(o, teams) {
   const [bs, bw, fl] = ROLE_START[o.role];
-  const p = { id: o.tid + '_me' + Date.now().toString(36), name: o.name, num: o.num, age: 19, role: o.role, bat: o.bat, style: o.role === 'WK' ? '-' : o.style, bowlHand: o.hand, ovr: 0, batSkill: bs, bowlSkill: o.style === '-' ? 5 : bw, field: fl, pos: { T20: 0, ODI: 0, TEST: 0 }, me: true };
+  const p = { id: o.tid + '_me' + Date.now().toString(36), uid: newUid(), name: o.name, num: o.num, age: 19, role: o.role, bat: o.bat, style: o.role === 'WK' ? '-' : o.style, bowlHand: o.hand, ovr: 0, batSkill: bs, bowlSkill: o.style === '-' ? 5 : bw, field: fl, pos: { T20: 0, ODI: 0, TEST: 0 }, me: true };
   p.ovr = careerOvr(p);
   teams[o.tid].players.push(p);
   const c = { type: 'career', id: Date.now(), tid: o.tid, pid: p.id, xp: 0, pts: 3, season: 1, idx: 0, diff: o.diff, short: o.short, fixtures: [], totals: { T20: blankPlayer(p.name, o.tid), ODI: blankPlayer(p.name, o.tid), TEST: blankPlayer(p.name, o.tid) }, log: [], wins: 0, awards: 0 };

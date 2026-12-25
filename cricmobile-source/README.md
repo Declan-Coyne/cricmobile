@@ -19,8 +19,12 @@ reviews, replays, manual running and catching, field editor, pitch and weather c
 Default XIs per format are picked from the ratings and the CSV batting positions (league XIs respect overseas limits).
 Unknown skin colours are guessed from players of the same nationality. Fielding is derived from overall + age.
 
-In-game edits (Teams & Players -> tap a player) and CSV import still work:
-team,name,number,age,role,bat_hand,bowl_style,overall,batting,bowling,fielding,t20_pos,odi_pos,test_pos
+Every person has a permanent `Player ID` (CM0001...) in the last CSV column. Never change or reuse one: saved edits follow it.
+Leave it blank on a new row, or give it the next free number. The same ID (`uid` in the code) is used in every team the person plays for;
+`id` is only their place in one squad.
+
+In-game edits (Teams -> tap a player: look, details, skills) and CSV import/export use these columns, all optional after test_pos:
+team,name,number,age,role,bat_hand,bowl_style,overall,batting,bowling,fielding,t20_pos,odi_pos,test_pos,player_id,shirt_name,height_cm,build,skin,hair_style,hair_colour,beard,sleeves
 
 ## Build
 npm install && node build.mjs

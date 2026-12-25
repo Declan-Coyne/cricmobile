@@ -1,13 +1,14 @@
 // DOM user interface: menus, HUD, modals, editor
 import { VENUES, COUNTRIES, homeVenue } from './venues.js';
 import * as R from './rules.js';
-import { ROLE_NAMES, STYLE_NAMES, isSpin, styleHand, CSV_HEADER, defaultXI, defaultKeeper } from './data.js';
+import { ROLE_NAMES, STYLE_NAMES, isSpin, CSV_HEADER, defaultXI, defaultKeeper } from './data.js';
 import * as S from './series.js';
 import { installHub } from './hub.js';
 import * as C from './conditions.js';
 import * as M from './modes.js';
 import { recordMatch } from './stats.js';
 import { installManager } from './mgrui.js';
+import { installEditor } from './editor.js';
 import { VERSION, CHANGES } from './version.js';
 import { oldInstall } from './audio.js';
 import { deliveryTypes, deliverySpeeds } from './physics.js';
@@ -420,12 +421,12 @@ export class UI {
         h('label', { class: 'btn' }, 'Set logo', h('input', { type: 'file', accept: 'image/*', style: 'display:none', onchange: e => this.setLogo(t, e.target.files[0], () => this.squadScreen(tid, fmt)) })),
         t.logo ? h('button', { class: 'btn ghost', onclick: () => { delete t.logo; this.app.saveTeams(); this.squadScreen(tid, fmt); } }, 'Remove') : null),
       h('div', { class: 'chips center' }, ['T20', 'ODI', 'TEST'].map(f => h('button', { class: 'chip ' + (f === fmt ? 'sel' : ''), onclick: () => this.squadScreen(tid, f) }, f === 'TEST' ? 'Test' : f))),
-      h('div', { class: 'list' }, list.map(p => h('div', { class: 'p-row', onclick: () => this.editPlayer(tid, p.id, fmt) },
+      h('div', { class: 'list' }, list.map(p => h('div', { class: 'p-row', onclick: () => this.playerEditor(tid, p.id, fmt) },
         h('span', { class: 'p-num' }, p.pos[fmt] ? String(p.pos[fmt]) : '-'),
         h('div', { class: 'p-main' }, h('b', {}, `#${p.num} ${p.name}`), h('small', {}, `${ROLE_NAMES[p.role]} · ${p.bat}HB · ${STYLE_NAMES[p.style] || p.style} · ${p.age}y`)),
         h('span', { class: 'mini' }, 'BAT ' + p.batSkill), h('span', { class: 'mini' }, 'BWL ' + p.bowlSkill),
         h('span', { class: 'ovr ' + ovrClass(p.ovr) }, String(p.ovr))))),
-      h('div', { class: 'bottom-bar' }, h('button', { class: 'btn', onclick: () => this.editPlayer(tid, null, fmt) }, 'Add player'), h('button', { class: 'btn gold wide', onclick: () => this.playable(t) ? this.lineup({ tid, fmt }) : this.toast('This team needs at least 11 players') }, `Edit ${fmtName(fmt)} XI`)),
+      h('div', { class: 'bottom-bar' }, h('button', { class: 'btn', onclick: () => this.playerEditor(tid, null, fmt) }, 'Add player'), h('button', { class: 'btn gold wide', onclick: () => this.playable(t) ? this.lineup({ tid, fmt }) : this.toast('This team needs at least 11 players') }, `Edit ${fmtName(fmt)} XI`)),
     ));
   }
   // Picked from the phone's photos, shrunk to 128px and kept only on this device (in the saved teams)
@@ -443,32 +444,10 @@ export class UI {
     img.onerror = () => this.toast('Could not read that image');
     img.src = URL.createObjectURL(file);
   }
-  editPlayer(tid, pid, fmt) {
-    const t = this.teams[tid];
-    const p = pid ? t.players.find(x => x.id === pid) : { id: tid + '_n' + Date.now(), name: 'New Player', num: 0, age: 25, role: 'BAT', bat: 'R', style: '-', bowlHand: 'R', ovr: 70, batSkill: 70, bowlSkill: 10, field: 70, pos: { T20: 0, ODI: 0, TEST: 0 } };
-    const f = {};
-    const inp = (k, label, type = 'number', val) => h('label', { class: 'fld' }, h('span', {}, label), f[k] = h('input', { type, value: val ?? p[k] }));
-    const sel = (k, label, opts, val) => h('label', { class: 'fld' }, h('span', {}, label), f[k] = h('select', {}, Object.entries(opts).map(([v, l]) => { const o = h('option', { value: v }, l); if (v === (val ?? p[k])) o.selected = true; return o; })));
-    const body = h('div', { class: 'form' },
-      inp('name', 'Name', 'text'), inp('num', 'Shirt number'), inp('age', 'Age'), inp('ovr', 'Overall'), inp('batSkill', 'Batting'), inp('bowlSkill', 'Bowling'), inp('field', 'Fielding'),
-      sel('role', 'Role', ROLE_NAMES), sel('bat', 'Batting hand', { R: 'Right', L: 'Left' }), sel('style', 'Bowling style', STYLE_NAMES),
-      inp('pT20', 'T20 bat pos (0 = not in XI)', 'number', p.pos.T20), inp('pODI', 'ODI bat pos', 'number', p.pos.ODI), inp('pTEST', 'Test bat pos', 'number', p.pos.TEST));
-    const save = () => {
-      const n = v => Math.max(0, Math.min(99, parseInt(v, 10) || 0));
-      Object.assign(p, { name: f.name.value.trim() || p.name, num: n(f.num.value), age: n(f.age.value), ovr: n(f.ovr.value), batSkill: n(f.batSkill.value), bowlSkill: n(f.bowlSkill.value), field: n(f.field.value), role: f.role.value, bat: f.bat.value, style: f.style.value });
-      p.bowlHand = styleHand(p.style);
-      p.pos = { T20: Math.min(11, n(f.pT20.value)), ODI: Math.min(11, n(f.pODI.value)), TEST: Math.min(11, n(f.pTEST.value)) };
-      if (!pid) t.players.push(p);
-      this.app.saveTeams(); this.toast('Saved'); this.squadScreen(tid, fmt);
-    };
-    const btns = [{ label: 'Cancel' }, { label: 'Save', cls: 'gold', fn: save }];
-    if (pid) btns.unshift({ label: 'Delete', cls: 'danger', fn: () => { if (t.players.length <= 11 && t.cat !== 'Custom') { this.toast('A team needs at least 11 players', 2400); return; } t.players = t.players.filter(x => x.id !== pid); this.app.saveTeams(); this.squadScreen(tid, fmt); } });
-    this.modal(pid ? 'Edit player' : 'Add player', body, btns, { cls: 'wide' });
-  }
   importDialog() {
     const ta = h('textarea', { class: 'ta', placeholder: CSV_HEADER + '\nAUS,Steve Smith,49,37,BAT,R,LB,90,91,28,86,0,0,4' });
     this.modal('Import players', h('div', {},
-      h('p', { class: 'note' }, 'Paste CSV with this header (teams: ' + Object.keys(this.teams).join(', ') + ', or a new code). Players are matched by team and name and updated, new names are added. A new team needs 11 players before it can play.'),
+      h('p', { class: 'note' }, 'Paste CSV with this header (teams: ' + Object.keys(this.teams).join(', ') + ', or a new code). Players are matched by team and player ID, or by name if there is no ID, and updated. New names are added. Every column after test_pos is optional. A new team needs 11 players before it can play.'),
       h('code', { class: 'code' }, CSV_HEADER), ta,
       h('label', { class: 'fld row' }, h('input', { type: 'checkbox', id: 'imp-replace' }), h('span', {}, 'Replace whole squads of teams in the import'))),
       [{ label: 'Cancel' }, { label: 'Import', cls: 'gold', fn: () => { const n = this.app.importPlayers(ta.value, $('#imp-replace') && $('#imp-replace').checked); this.toast(n >= 0 ? `Imported ${n} players` : 'Could not read data', 2500); this.teamsScreen(); } }], { cls: 'wide' });
@@ -801,3 +780,4 @@ export class UI {
 
 installHub(UI, h);
 installManager(UI, h);
+installEditor(UI, h);

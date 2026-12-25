@@ -48,7 +48,8 @@ const NATS = Object.keys(FIRST);
 const formula = p => careerOvr({ role: p.role, batSkill: p.bs, bowlSkill: p.bw, field: p.fl });
 export const ovr = p => clamp(Math.round(formula(p) + p.off), 30, 99);
 export const potOf = p => Math.max(p.pot, ovr(p));
-function mk(g, o) { const p = { id: 'p' + (g.nid++), num: ri(1, 99), off: 0, club: null, wage: 0, yrs: 0, fit: 100, mor: 65, form: 50, inj: 0, known: 40, st: 'squad', ...o }; g.players[p.id] = p; return p; }
+const mgrUid = (g, n) => 'M' + g.id.toString(36).toUpperCase() + '-' + n; // players invented for this career
+function mk(g, o) { const p = { id: 'p' + g.nid, uid: mgrUid(g, g.nid++), num: ri(1, 99), off: 0, club: null, wage: 0, yrs: 0, fit: 100, mor: 65, form: 50, inj: 0, known: 40, st: 'squad', ...o }; g.players[p.id] = p; return p; }
 export function genPlayer(g, o = {}) {
   const nat = o.nat || pick(NATS), role = o.role || pick(['BAT', 'BAT', 'BAT', 'BAR', 'BWAR', 'BOWL', 'BOWL', 'BOWL', 'WK']), age = o.age || ri(19, 33), q = o.q || rnd(62, 74);
   const lead = { IND: .55, SL: .55, BAN: .55, AFG: .6, PAK: .4 }[nat] || .3, left = Math.random() < .28;
@@ -96,8 +97,8 @@ export function newManager(o, nations) {
   let top = 100; const drawn = [];
   for (const [lo, n] of SPREAD) { const L = shuffle(all.filter(([, p]) => p.ovr >= lo && p.ovr < top)); drawn.push(...L.slice(0, n)); top = lo; }
   for (const [nat, p] of drawn) {
-    const q = mk(g, { name: p.name, num: p.num, nat, role: p.role, age: p.age, bat: p.bat, style: p.style, bs: p.batSkill, bw: p.bowlSkill, fl: p.field, lead: clamp(Math.round(25 + (p.age - 20) * 2.2 + rnd(-12, 18)), 10, 97), known: 75 });
-    const x = csvExtra(p.name);
+    const q = mk(g, { uid: p.uid, name: p.name, num: p.num, nat, role: p.role, age: p.age, bat: p.bat, style: p.style, bs: p.batSkill, bw: p.bowlSkill, fl: p.field, lead: clamp(Math.round(25 + (p.age - 20) * 2.2 + rnd(-12, 18)), 10, 97), known: 75 });
+    const x = csvExtra(p);
     q.off = p.ovr - formula(q); q.pot = clamp(x && x.pot ? x.pot : p.ovr + (p.age <= 23 ? ri(3, 9) : p.age <= 27 ? ri(0, 4) : 0), p.ovr, 97); real.push(q);
   }
   const pool = real.sort((a, b) => ovr(b) + rnd(-2, 2) - ovr(a) - rnd(-2, 2)).filter(() => Math.random() > .11); // the rest are free agents for the first auction
@@ -171,13 +172,19 @@ export function clubTeam(g, cid, home) {
   const all = [...squad(g, cid), ...youths(g, cid).filter(p => xT.includes(p.id) || xO.includes(p.id))];
   return { id: cid, name: c.name, short: c.short, kit: c.kit, cap: c.cap, club: true, players: all.map(p => {
     const mul = p.inj > 0 ? .75 : .9 + p.fit / 1000, add = (p.form - 50) * .07 + (p.mor - 50) * .04 + ld + (home ? .8 : 0), f = v => Math.round(clamp(v * mul + add, 1, 99));
-    return { id: eid(cid, p.id), name: p.name, num: p.num, age: p.age, nat: p.nat, role: p.role, bat: p.bat, style: p.style, bowlHand: styleHand(p.style), ovr: ovr(p), batSkill: f(p.bs), bowlSkill: p.style === '-' ? 0 : f(p.bw), field: f(p.fl), pos: { T20: xT.indexOf(p.id) + 1, ODI: xO.indexOf(p.id) + 1, TEST: 0 } };
+    return { id: eid(cid, p.id), uid: p.uid, name: p.name, num: p.num, age: p.age, nat: p.nat, role: p.role, bat: p.bat, style: p.style, bowlHand: styleHand(p.style), ovr: ovr(p), batSkill: f(p.bs), bowlSkill: p.style === '-' ? 0 : f(p.bw), field: f(p.fl), pos: { T20: xT.indexOf(p.id) + 1, ODI: xO.indexOf(p.id) + 1, TEST: 0 } };
   }) };
 }
 export function attach(teams, g) { // hidden from every national team list, but the match engine can look them up
   for (const c of CLUBS) if (Object.prototype.hasOwnProperty.call(teams, c[0]) && !Object.keys(teams).includes(c[0])) delete teams[c[0]];
-  if (!g) return; const f = stepFixtures(g).find(x => x.a === g.user || x.b === g.user);
-  for (const id of Object.keys(g.clubs)) Object.defineProperty(teams, id, { value: clubTeam(g, id, f && f.a === id), enumerable: false, configurable: true, writable: true });
+  if (!g) return;
+  const edited = {}; for (const t of Object.values(teams)) for (const p of t.players) if (p.uid && (p.look || p.shirt)) edited[p.uid] = p;
+  for (const p of Object.values(g.players)) if (!p.uid) { const n = teams[p.nat] && teams[p.nat].players.find(x => x.name === p.name); p.uid = n && n.uid || mgrUid(g, p.id.slice(1)); } // careers from before 1.8
+  const f = stepFixtures(g).find(x => x.a === g.user || x.b === g.user);
+  for (const id of Object.keys(g.clubs)) {
+    const t = clubTeam(g, id, f && f.a === id); for (const p of t.players) { const e = edited[p.uid]; if (e) { p.look = e.look; p.shirt = e.shirt; } }
+    Object.defineProperty(teams, id, { value: t, enumerable: false, configurable: true, writable: true });
+  }
 }
 
 // ---------- matches ----------
