@@ -1,6 +1,10 @@
 // The one place the version lives. 1.X.Y: new features bump X and reset Y to 0, a release of only fixes bumps Y.
 // Add an entry at the top for every release; the build reads it and the game shows it as "What's new".
 export const CHANGES = [
+  { v: '1.8.1', title: 'Cooler Phone', items: [
+    'Your phone should run cooler. The game does about half the drawing work between balls, and redraws shadows less often during play. The run-up, the ball and your shots are as smooth as before.',
+    'Still warm? Settings, Graphics, Medium or Saver lightens the load further.',
+  ] },
   { v: '1.8.0', title: 'The Player Editor', items: [
     'A proper player editor with a live 3D preview: skin, hair style and colour, facial hair, height, build and sleeves. Find it in Teams, then tap a player.',
     'Change the shirt number and the name on the shirt, and see them on the back.',

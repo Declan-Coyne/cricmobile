@@ -87,7 +87,7 @@ class App {
     r.debug.checkShaderErrors = !__BUILD__; // checking makes the phone wait for every shader
     this.res = Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'medium' ? 1.5 : 1); r.setPixelRatio(this.res); // >2x is invisible on a phone but heats it up
     r.setSize(innerWidth, innerHeight);
-    r.shadowMap.enabled = q !== 'low'; r.shadowMap.type = THREE.PCFSoftShadowMap;
+    r.shadowMap.enabled = q !== 'low'; r.shadowMap.type = THREE.PCFSoftShadowMap; r.shadowMap.autoUpdate = false; // frame() asks for them
     r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.0;
     r.outputColorSpace = THREE.SRGBColorSpace;
     document.getElementById('app').prepend(r.domElement);
@@ -108,12 +108,13 @@ class App {
     if (avg > 20 && this.res > 1) { a.was = avg; a.res = this.res; this.res = Math.max(1, this.res - 0.25); this.renderer.setPixelRatio(this.res); }
   }
   frame() {
-    // Frame cap to keep the phone cool: 30fps on menus / pause, 60fps in play (ProMotion screens would otherwise run 120)
+    // Frame cap to keep the phone cool: 30fps on menus, pause and between balls, 60fps from the run-up on (ProMotion screens would otherwise run 120)
     const idle = !this.game.m || this.game.paused || this.ui.onScreen;
+    const calm = idle || (!this.game.meter && ['idle', 'aim', 'wait', 'cut'].includes(this.game.phase)); // nothing here needs quick timing
     const now = performance.now();
-    if (now - this.last < (idle ? 1000 / 30 : 1000 / 60) - 2) return;
+    if (now - this.last < (calm ? 1000 / 30 : 1000 / 60) - 2) return;
     if (this.ui.covered && !this.game.m) { this.last = now; return; } // a full page is on top, nothing to draw
-    if (idle) this.ad = null; else this.adapt(now - this.last);
+    if (idle) this.ad = null; else if (!calm) this.adapt(now - this.last);
     let dt = (now - this.last) / 1000; this.last = now; dt = Math.min(dt, 1 / 20);
     if (this.game.m) { if (!this.game.paused) this.game.update(dt); else this.stadium.update(this.game.time, dt); }
     else {
@@ -127,6 +128,7 @@ class App {
     this.game.fx.update(this.game.paused ? 0 : dt, innerHeight * this.renderer.getPixelRatio() / (2 * Math.tan(this.camera.fov * Math.PI / 360)));
     this.scene.fog.color.set(this.stadium.fogCol || '#c9dcf0');
     const G = this.game; this.stadium.groundShadows(G.m ? [G.humans.values(), G.umpires] : [], !G.m || G.phase === 'replay' || G.camMode === 'follow');
+    if (calm || (this.odd = !this.odd)) this.renderer.shadowMap.needsUpdate = true; // in play, redraw the shadows on every second frame: half the work, and too quick to notice
     this.renderer.render(this.scene, this.camera);
   }
 
